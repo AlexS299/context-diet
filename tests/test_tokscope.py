@@ -57,6 +57,7 @@ class TokscopeTest(unittest.TestCase):
             asst("a", day, "claude-opus-5-5", 10, 100_000, 0, 1000, cw1=100_000),
             asst("c", day - 600, "claude-opus-5-5", 10, 0, 101_000, 200),
         ]) + "\n", encoding="utf-8")
+        os.utime(proj / "s2.jsonl", (time.time() + 60, time.time() + 60))  # the resumed copy is the newer file
         self.D = ts.load(self.cfg, NOW - 30 * 86400, NOW + 60)
 
     def tearDown(self):

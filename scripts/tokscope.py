@@ -85,6 +85,8 @@ def load(cfg, since, until):
     seen = set()
     root = cfg / "projects"
     paths = [(p, False) for p in root.glob("*/*.jsonl")] + [(p, True) for p in root.glob("*/*/subagents/*.jsonl")]
+    # oldest file first, so an original owns its message ids and a --resume copy is the one marked; glob order differs by OS
+    paths.sort(key=lambda x: (x[0].stat().st_mtime, str(x[0])))
     for path, sub in paths:
         try:
             if path.stat().st_mtime < since:
