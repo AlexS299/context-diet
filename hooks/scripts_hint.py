@@ -58,6 +58,7 @@ def hint_text(prompt, cwd):
             if not line.startswith("- ") or not ENTRY.search(line):
                 continue
             head, _, keys = line.partition("Keys:")
+            head = head.partition("Run:")[0]  # the command's paths would match any prompt that holds a path
             weight = {w: 1 for w in words(head)}
             weight.update({w: 2 for w in words(keys)})
             score = sum(v for w, v in weight.items() if w in pw)
@@ -83,7 +84,7 @@ def main():
     if not isinstance(data, dict) or data.get("hook_event_name") != "UserPromptSubmit":
         return
     prompt = data.get("prompt")
-    if not isinstance(prompt, str):
+    if not isinstance(prompt, str) or "<task-notification>" in prompt:  # background-task events aren't the user asking
         return
     cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else ""
     text = hint_text(prompt, cwd)

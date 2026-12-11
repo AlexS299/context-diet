@@ -60,6 +60,14 @@ class ScriptsHintTest(unittest.TestCase):
         r = self.ask("fix the login bug in the header")
         self.assertEqual((r.returncode, r.stdout), (0, b""))
 
+    def test_paths_in_run_command_do_not_match(self):
+        self.write_index(self.proj_index, "- `tok.py` — token report. Run: `python C:/Users/dev/kit/scripts/tok.py`. Keys: tokens")
+        self.assertEqual(self.ask("open C:/Users/dev/kit/scripts/other.py").stdout, b"")
+
+    def test_task_notification_prints_nothing(self):
+        self.write_index(self.proj_index, "- `tok.py` — token report. Keys: tokens, cost")
+        self.assertEqual(self.ask("<task-notification> tokens cost </task-notification>").stdout, b"")
+
     def test_key_words_count_double(self):
         self.write_index(self.proj_index, "- `ping.sh` — checks uptime. Keys: latency")
         self.assertEqual(self.ask("uptime").stdout, b"")  # description word alone scores 1
