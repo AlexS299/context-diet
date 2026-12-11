@@ -7,12 +7,20 @@
 --   Client datamodel during play: the player's UI as laid out on the current screen or device.
 --   Edit datamodel: StarterGui as shown in the editor viewport.
 --   Server datamodel: player and log lines only (the server doesn't lay UI out).
--- It changes nothing. Take a screenshot only when this report can't answer the question.
+-- It changes nothing, except with CONFIG.devices (below). Take a screenshot only when this report
+-- can't answer the question.
 
 local CONFIG = {
 	minTap = 44, -- px: buttons smaller than this are hard to hit on a phone
 	maxIssues = 12, -- UI problem lines
 	maxLogs = 8, -- warning and error lines
+	-- Device Simulator ids to check one after another, e.g. { "Phone375", "PC1080" } (an unknown id
+	-- prints the list). Edit or Client datamodel. It puts the device you had back at the end, but a
+	-- resolution or DPI override is lost, and UI a game picks by touch at start doesn't swap mid-play:
+	-- for that, set the device in Edit before Play. Each device waits `settle` seconds; keep the whole
+	-- call under execute_luau's 10 s limit.
+	devices = {} :: { string },
+	settle = 0.5,
 }
 
 local Players = game:GetService("Players")
@@ -96,11 +104,7 @@ section("camera", function()
 	)
 end)
 
-section("ui", function()
-	if mode == "server" then
-		add("ui: run this in the Client datamodel to check layout")
-		return
-	end
+local function uiReport(cap: number)
 	local player = Players.LocalPlayer
 	local root: Instance = if player then player:WaitForChild("PlayerGui", 2) or StarterGui else StarterGui
 	local issues: { string } = {}
@@ -118,7 +122,7 @@ section("ui", function()
 
 	local function note(kind: string, line: string)
 		counts[kind] += 1
-		if #issues < CONFIG.maxIssues then
+		if #issues < cap then
 			table.insert(issues, line)
 		end
 	end
@@ -187,6 +191,51 @@ section("ui", function()
 	)
 	for _, line in issues do
 		add("  " .. line)
+	end
+end
+
+local function deviceReports()
+	local simulator = game:GetService("StudioDeviceSimulatorService")
+	local known: { [string]: boolean } = {}
+	local list = simulator:GetDeviceListAsync()
+	for _, id in list do
+		known[id] = true
+	end
+	local before = simulator:GetDeviceAsync()
+	local cap = math.max(4, CONFIG.maxIssues // #CONFIG.devices)
+	local ok, err = pcall(function()
+		for _, id in CONFIG.devices do
+			if not known[id] then
+				add(string.format("device %s: not found; ids: %s", id, short(table.concat(list, ", "), 300)))
+				continue
+			end
+			simulator:SetDeviceAsync(id)
+			task.wait(CONFIG.settle) -- let the layout follow the new screen
+			local camera = workspace.CurrentCamera
+			local size = if camera then camera.ViewportSize else Vector2.zero
+			add(string.format("device %s: screen %dx%d", id, int(size.X), int(size.Y)))
+			section("ui", function()
+				uiReport(cap)
+			end)
+		end
+	end)
+	if before == "default" then
+		simulator:StopSimulationAsync()
+	else
+		simulator:SetDeviceAsync(before)
+	end
+	if not ok then
+		error(err, 0)
+	end
+end
+
+section("ui", function()
+	if mode == "server" then
+		add("ui: run this in the Client datamodel to check layout")
+	elseif #CONFIG.devices > 0 then
+		deviceReports()
+	else
+		uiReport(CONFIG.maxIssues)
 	end
 end)
 

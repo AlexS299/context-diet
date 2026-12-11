@@ -1,9 +1,12 @@
 """statusline/lean_status.py run as a subprocess: exact output per cache state, fallbacks and the read window."""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, time, unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "statusline" / "lean_status.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import lean_status as ls  # noqa: E402
 TS = "2026-12-11T10:00:00.000Z"
 T0 = datetime(2026, 12, 11, 10, 0, 0, tzinfo=timezone.utc).timestamp()
 CLEAN = ("CONTEXT_DIET_CACHE_TTL", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "NO_COLOR", "CONTEXT_DIET_NOW")
@@ -43,6 +46,12 @@ class LeanStatusTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
+        env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.dir)})  # where the diet cache is read
+        env.start()
+        self.addCleanup(env.stop)
+        (self.dir / "context-diet").mkdir()
+        (self.dir / "context-diet" / "savings.lock").touch()  # fresh lock: no tokscope launch from these runs
+        self.cache("no-diet", None)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -52,6 +61,43 @@ class LeanStatusTest(unittest.TestCase):
         body = "".join((x if isinstance(x, str) else json.dumps(x)) + "\n" for x in lines)
         p.write_bytes(body.encode("utf-8"))
         return p
+
+    def cache(self, status="ok", pct=-38.0, raw=None):
+        """savings.json as tokscope writes it, computed now; raw= writes that text instead."""
+        body = raw if raw is not None else json.dumps(dict(status=status, pct=pct, prompts_after=40,
+                                                           cutover="2026-12-01", computed_at=int(time.time())))
+        (self.dir / "context-diet" / "savings.json").write_text(body, encoding="utf-8")
+
+    def test_diet_drop_shows_real_minus(self):
+        self.cache(pct=-38.4)
+        _, out = run(status_json(self.transcript(rec())), now=T0 + 60)
+        self.assertEqual(out, WARM.rstrip("\n") + " · diet −38%/prompt\n")
+
+    def test_diet_rise_shows_plus(self):
+        self.cache(pct=12.6)
+        _, out = run(status_json(self.transcript(rec())), now=T0 + 60)
+        self.assertEqual(out, WARM.rstrip("\n") + " · diet +13%/prompt\n")
+
+    def test_diet_measuring(self):
+        self.cache("measuring", None)
+        _, out = run(status_json(self.transcript(rec())), now=T0 + 60)
+        self.assertEqual(out, WARM.rstrip("\n") + " · diet: measuring\n")
+
+    def test_no_diet_and_broken_cache_show_nothing(self):
+        tr = self.transcript(rec())
+        self.cache("no-diet", None)
+        _, out = run(status_json(tr), now=T0 + 60)
+        self.assertEqual(out, WARM)
+        self.cache(raw="{not json")
+        _, out = run(status_json(tr), now=T0 + 60)
+        self.assertEqual(out, WARM)
+
+    def test_fresh_cache_runs_fast(self):
+        self.cache()
+        t0 = time.perf_counter()
+        _, out = run(status_json(self.transcript(rec())), now=T0 + 60)
+        self.assertLess(time.perf_counter() - t0, 0.3)  # interpreter start included
+        self.assertTrue(out.endswith(" · diet −38%/prompt\n"))
 
     def test_warm_1h_cache(self):
         code, out = run(status_json(self.transcript(rec())), now=T0 + 60)
@@ -152,6 +198,54 @@ class LeanStatusTest(unittest.TestCase):
         _, out = run(status_json(self.transcript(rec(cc=0, cr=190000))), now=T0 + 60)  # red band, NO_COLOR=1
         self.assertNotIn("\x1b", out)
         self.assertEqual(out.count("\n"), 1)
+
+
+class DietRefreshTest(unittest.TestCase):
+    """diet_segment() in-process, so the Popen mock sees every launch."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.dir)})
+        env.start()
+        self.addCleanup(env.stop)
+        popen = mock.patch.object(ls.subprocess, "Popen")
+        self.popen = popen.start()
+        self.addCleanup(popen.stop)
+
+    def cache(self, age=0):
+        (self.dir / "context-diet").mkdir(exist_ok=True)
+        body = dict(status="ok", pct=-38.0, prompts_after=40, cutover="2026-12-01", computed_at=int(time.time()) - age)
+        (self.dir / "context-diet" / "savings.json").write_text(json.dumps(body), encoding="utf-8")
+
+    def test_missing_cache_launches_once(self):
+        self.assertEqual(ls.diet_segment(), "")
+        self.popen.assert_called_once()
+        self.assertIn("--write", self.popen.call_args[0][0])
+
+    def test_stale_cache_shows_old_value_and_launches_once(self):
+        self.cache(age=25 * 3600)
+        self.assertEqual(ls.diet_segment(), " · diet −38%/prompt")
+        self.popen.assert_called_once()
+
+    def test_fresh_cache_does_not_launch(self):
+        self.cache()
+        ls.diet_segment()
+        self.popen.assert_not_called()
+
+    def test_fresh_lock_stops_a_second_launch(self):
+        ls.diet_segment()
+        ls.diet_segment()
+        self.popen.assert_called_once()
+
+    def test_old_lock_allows_a_launch(self):
+        lock = self.dir / "context-diet" / "savings.lock"
+        lock.parent.mkdir()
+        lock.touch()
+        os.utime(lock, (time.time() - 11 * 60, time.time() - 11 * 60))
+        ls.diet_segment()
+        self.popen.assert_called_once()
 
 
 if __name__ == "__main__":

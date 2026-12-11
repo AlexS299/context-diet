@@ -96,8 +96,9 @@ end
 
 local Enum = { MessageType = { MessageError = "E", MessageWarning = "W", MessageOutput = "O" } }
 
-local function run(playing)
-	local playerGui = node("PlayerGui", "PlayerGui", {}, { hud(), node("ScreenGui", "Off", { Enabled = false }) })
+local function run(playing, code)
+	local screen = hud()
+	local playerGui = node("PlayerGui", "PlayerGui", {}, { screen, node("ScreenGui", "Off", { Enabled = false }) })
 	local humanoid = node("Humanoid", "Humanoid", {
 		Health = 80,
 		MaxHealth = 100,
@@ -111,7 +112,27 @@ local function run(playing)
 		node("Part", "HumanoidRootPart", { Position = V3(10.4, 3, -5.6) }),
 	})
 	local player = node("Player", "Tester", { Character = character }, { playerGui })
+	local camera = { ViewportSize = V2(375, 667), CFrame = { Position = V3(0, 10, 20) } }
+	local sizes = { Phone375 = V2(812, 375), PC1080 = V2(1920, 1080) }
+	local simulator = { current = "default", calls = {} }
+	function simulator.GetDeviceListAsync()
+		return { "Phone375", "PC1080" }
+	end
+	function simulator.GetDeviceAsync()
+		return simulator.current
+	end
+	function simulator.SetDeviceAsync(_, id)
+		table.insert(simulator.calls, "set " .. id)
+		simulator.current = id
+		camera.ViewportSize = sizes[id]
+		rawget(screen, "_props").AbsoluteSize = sizes[id]
+	end
+	function simulator.StopSimulationAsync()
+		table.insert(simulator.calls, "stop")
+		simulator.current = "default"
+	end
 	local services = {
+		StudioDeviceSimulatorService = simulator,
 		Players = {
 			LocalPlayer = if playing then player else nil,
 			GetPlayers = function()
@@ -150,11 +171,12 @@ local function run(playing)
 	}
 	local env = setmetatable({
 		game = game,
-		workspace = { CurrentCamera = { ViewportSize = V2(375, 667), CFrame = { Position = V3(0, 10, 20) } } },
+		workspace = { CurrentCamera = camera },
 		Enum = Enum,
+		task = { wait = function() end },
 	}, { __index = _G })
-	local chunk = luau.load(source, { environment = env, debugName = "studio_state" })
-	return chunk()
+	local chunk = luau.load(code or source, { environment = env, debugName = "studio_state" })
+	return chunk(), simulator
 end
 
 local failures = 0
@@ -180,6 +202,19 @@ expect(client, "W careful")
 local edit = run(false)
 expect(edit, "edit · players 1")
 expect(edit, "ui (StarterGui): 1 ScreenGuis on")
+
+local devices = 'devices = { "Phone375", "Nope", "PC1080" } :: { string },'
+local withDevices, n = source:gsub("devices = {} :: { string },", function()
+	return devices
+end)
+assert(n == 1, "CONFIG.devices line not found")
+local multi, simulator = run(true, withDevices)
+print(multi)
+expect(multi, "device Phone375: screen 812x375")
+expect(multi, "off screen: HUD/Panel at 300,600 200x100 (screen 812x375)")
+expect(multi, "device Nope: not found; ids: Phone375, PC1080")
+expect(multi, "device PC1080: screen 1920x1080")
+expect(table.concat(simulator.calls, ","), "set Phone375,set PC1080,stop")
 
 print(if failures == 0 then "PASS" else string.format("%d FAILED", failures))
 process.exit(if failures == 0 then 0 else 1)

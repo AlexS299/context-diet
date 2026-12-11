@@ -36,3 +36,4 @@ cheaper per token than Opus) and start small because each has an explicit `tools
    smallest edit to a skill or to CLAUDE.md that would have prevented it. Apply nothing until the user approves.
 4. Scripts. Anything done by hand twice this session, or a mechanical flow of 4+ steps that will come back:
    save it as a script and add its line to `SCRIPTS.md` (the `lean` skill, rule 3). Next time it is one call.
+   If `python "${CLAUDE_SKILL_DIR}/../../scripts/scripts_lib.py" promote` lists it, it is in two projects: run it with `--apply`.

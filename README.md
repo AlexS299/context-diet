@@ -59,7 +59,7 @@ Python 3.9+, standard library only, no network calls. Windows, macOS and Linux.
 | **`tokscope`** | Reads your local transcripts: spend by type and model, the fixed context per call, context size, session length, cold-cache rebuilds. Then it replays your own calls to show what each change would have saved. `compare DATE` measures before and after; `card` makes a shareable PNG: what each change would save, or with `--since DATE` your real before and after. | You can't cut what you don't measure. |
 | **`context_audit`** | Lists every skill, agent, command and plugin that is described in every request, with its size and how often you used it. Archives the unused ones; `restore` puts them back byte for byte. | The list grows quietly. Mine went from 39k to 141k tokens per call in seven months. |
 | **`setup`** | Sets `autoCompactWindow` to 200k and installs the statusline. It refuses to run before the diet. | Above a fat baseline, a compact window compacts again and again and saves nothing. |
-| **statusline** | `Opus 5.5 · 141k/200k ▰▰▰▰▰▰▰▱▱▱ 71% · cache 59m` and a warning before the cache goes cold. | 14% of my spend went on rebuilding a cache that had expired during a break. |
+| **statusline** | `Opus 5.5 · 141k/200k ▰▰▰▰▰▰▰▱▱▱ 71% · cache 59m` and a warning before the cache goes cold. After the diet it adds `diet −38%/prompt`, measured on your own transcripts once there are 50 prompts and 3 days to measure. | 14% of my spend went on rebuilding a cache that had expired during a break. |
 | **handoff hook** | Before a compaction and at session end it writes a note: recent prompts, files changed, open tasks. After a compaction it puts a short excerpt back. At the start of a session it shows the project's `docs/progress.md` Next and last two log lines (about 400 tokens). No LLM calls. | A compaction drops detail, and a new session shouldn't start from zero. |
 | **`recall.py`** | Greps the session transcript, including the part from before the compaction. | Get the exact line back instead of re-reading whole files. |
 | **`lean` skill** | Seven working habits in under 30 lines: batch repeated actions, search before reading, delegate bulk reading, compact before a break. | The habits that keep the context small. |
@@ -90,13 +90,13 @@ The diet is a one-off. What keeps saving is not doing the same work twice:
 
 1. **Find what repeats.** `python scripts/repeats.py` mines your transcripts for runs of browser, desktop and game-engine calls, and for tool sequences that come back across sessions, with what they cost. In my last 30 days: 769 runs of four or more such calls in a row, 8,973 calls, $556, 11% of the spend. The most expensive repeated sequence was a Roblox Studio check loop (run code, take a screenshot, run code) in 6 sessions. `--draft N` turns sequence N into a starting point: shell commands become a runnable draft script; browser, desktop and Studio calls get advice on merging them, with the calls themselves.
 2. **Turn it into a script.** A mechanical task of four or more steps that could come back becomes a script that takes arguments and prints a short summary. It gets one line in `SCRIPTS.md`, with `Run:` and `Keys:` in the words you would use, in any language. The `lean` skill says when; the wrap-up asks at the end of every session.
-3. **Recall it for free.** A hook matches each prompt against the `SCRIPTS.md` indexes (the project's and `~/.claude/context-diet/scripts/`) and names a script that fits. No match, no tokens.
+3. **Recall it for free.** A hook matches each prompt against the `SCRIPTS.md` indexes (the project's and `~/.claude/context-diet/scripts/`) and names a script that fits. No match, no tokens. `scripts_lib.py list` shows every index, and `scripts_lib.py promote --apply` moves a script that turns up in two projects to the global library, so every project finds it.
 4. **Catch it live.** On the 4th browser, desktop or Roblox call in a row, a hook tells Claude to batch the rest or script them.
-5. **Check it worked:** `tokscope compare DATE`.
+5. **Check it worked:** `tokscope compare DATE`, or just the statusline.
 
 The first script ships with the kit. `python scripts/shots.py URL` takes screenshots at 375, 1024 and 1440 px in one call: the UI check that used to take six to nine browser calls. Widths under 500 px go through an iframe of exactly that width, because headless Chrome won't lay a page out narrower.
 
-For Roblox Studio, `scripts/roblox/studio_state.luau` does the same for my most expensive loop: run code, take a screenshot, run code, 340 times in 30 days. One `execute_luau` call returns the player, the camera, the UI problems it can find from the layout (text that doesn't fit, buttons under 44 px, things off screen) and the last errors and warnings. Take a screenshot only when that report can't answer.
+For Roblox Studio, `scripts/roblox/studio_state.luau` does the same for my most expensive loop: run code, take a screenshot, run code, 340 times in 30 days. One `execute_luau` call returns the player, the camera, the UI problems it can find from the layout (text that doesn't fit, buttons under 44 px, things off screen) and the last errors and warnings. Take a screenshot only when that report can't answer. Set `CONFIG.devices` to a list of Device Simulator ids and the same call checks each device in turn, then puts yours back.
 
 ## The numbers (one developer, n = 1)
 
@@ -167,6 +167,10 @@ python scripts/tokscope.py card --since 2026-12-11 --out after.png   # your real
 - **Nothing leaves your machine.** All reading is local. Output is totals only. Project names are hashed unless you pass `--names`, and the card has no dollar amounts and no project names.
 - **Hooks can't break a session.** They always exit 0, time out after 10 s and read at most the last 16 MB of a transcript.
 - **Respects `CLAUDE_CONFIG_DIR`.**
+
+## Shipping a change
+
+`python scripts/release.py "what changed" --bump minor --wait` runs the tests, scans every file and the commit message for keys, your home path, email addresses, UUIDs and the words in `~/.claude/context-diet/private-terms.txt` (a list that stays on your machine), bumps the version, commits, pushes, waits for CI and updates the installed plugin. `--dry-run` shows the plan and changes nothing. It works for any Claude Code plugin repo.
 
 ## FAQ
 

@@ -11,6 +11,7 @@ unless you ask for them (--projects, --names).
   python tokscope.py compare 2026-12-11 --days 14       measured: 14 days before vs after a change
   python tokscope.py card --out my-diet.png  a shareable card (numbers only; 1200 x 630 PNG, or .svg)
   python tokscope.py card --since 2026-12-11 --days 14  the same card, before and after a change
+  python tokscope.py savings --write         the diet's saving per prompt, for the statusline
 
 Money is "API-equivalent": what the same tokens cost at Anthropic's list prices.
 On a subscription you don't pay this, but it is proportional to how fast you hit your limits.
@@ -18,6 +19,8 @@ On a subscription you don't pay this, but it is proportional to how fast you hit
 import argparse
 import hashlib
 import json
+import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -398,6 +401,64 @@ def cmd_compare(a, cfg):
         print(f"  Only {B['days']:.1f} days after the change so far; give it a week before trusting this.")
 
 
+MIN_PROMPTS, MIN_DAYS = 50, 3  # fewer prompts or days after the diet is noise, not a result
+
+
+def diet_cutover(cfg):
+    """Epoch of the earliest diet manifest not restored (diet folders only, no -setup suffix); None if no diet.
+    The folder name is the local time the diet ran (context_audit names it with datetime.now())."""
+    arc = cfg / ".context-diet-archive"
+    for name in sorted(m.parent.name for m in arc.glob("*/manifest.json")):
+        if not re.fullmatch(r"\d{8}-\d{6}", name):
+            continue
+        try:
+            man = json.loads((arc / name / "manifest.json").read_text(encoding="utf-8"))
+            at = datetime.strptime(name, "%Y%m%d-%H%M%S").timestamp()
+        except (OSError, ValueError):
+            continue
+        if isinstance(man, dict) and not man.get("restored"):
+            return at
+    return None
+
+
+def savings(cfg, since=None):
+    """Spend per prompt: the 14 days before the cutover vs the last 7 days (never before it). Same math as compare."""
+    now = time.time()
+    cut = datetime.strptime(since, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() if since else diet_cutover(cfg)
+    if cut is None:
+        return dict(status="no-diet", pct=None, prompts_after=0, cutover=None, computed_at=int(now))
+    day = since or datetime.fromtimestamp(cut).strftime("%Y-%m-%d")
+    lo = cut - 14 * 86400
+    D = load(cfg, lo, now)
+    before, after = window_metrics(D, lo, cut), window_metrics(D, max(cut, now - 7 * 86400), now)
+    n, pct = after["prompts"], None
+    if n >= MIN_PROMPTS and now - cut >= MIN_DAYS * 86400 and before["spend/prompt"]:
+        pct = round(100 * (after["spend/prompt"] / before["spend/prompt"] - 1), 1)
+    return dict(status="ok" if pct is not None else "measuring", pct=pct, prompts_after=n,
+                cutover=day, computed_at=int(now))
+
+
+def savings_line(r):
+    if r["status"] == "no-diet":
+        return "no diet yet"
+    if r["status"] == "measuring":
+        return (f"measuring: {r['prompts_after']} prompts after the diet of {r['cutover']} "
+                f"(a result needs {MIN_PROMPTS} prompts and {MIN_DAYS} days)")
+    p = round(r["pct"])
+    return f"diet {'−' if p < 0 else '+'}{abs(p)}%/prompt since {r['cutover']} ({r['prompts_after']} prompts after)"
+
+
+def cmd_savings(a, cfg):
+    r = savings(cfg, a.since)
+    if a.write:  # temp file + replace: the statusline may read the file at any moment
+        out = cfg / "context-diet" / "savings.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(r, indent=1), encoding="utf-8")
+        os.replace(tmp, out)
+    print(savings_line(r))
+
+
 def cmd_card_compare(a, cfg):
     A, B = before_after(cfg, a.since, a.days)
     if not B["calls"]:
@@ -458,7 +519,7 @@ def project_table(D, names):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", nargs="?", default="report", choices=["report", "compare", "card"])
+    ap.add_argument("cmd", nargs="?", default="report", choices=["report", "compare", "card", "savings"])
     ap.add_argument("cutover", nargs="?", help="compare: the date of the change, YYYY-MM-DD")
     ap.add_argument("--days", type=int, default=None, help="window (default 30; compare: 14 each side)")
     ap.add_argument("--baseline", type=int, default=50_000, help="what-if fixed context per call")
@@ -468,7 +529,8 @@ def main(argv=None):
     ap.add_argument("--projects", action="store_true", help="spend per project (hashed names)")
     ap.add_argument("--names", action="store_true", help="with --projects: show real folder names")
     ap.add_argument("--out", default="tokscope-card.svg", help="card: output file, NAME.png (1200 x 630) or NAME.svg")
-    ap.add_argument("--since", default=None, help="card: the date of a change, YYYY-MM-DD: before/after card")
+    ap.add_argument("--since", default=None, help="card, savings: the date of a change, YYYY-MM-DD")
+    ap.add_argument("--write", action="store_true", help="savings: save the result for the statusline")
     a = ap.parse_args(argv)
     cfg = cfg_dir()
     if a.cmd == "compare":
@@ -476,6 +538,8 @@ def main(argv=None):
             sys.exit("usage: tokscope.py compare YYYY-MM-DD [--days 14]")
         a.days = a.days or 14
         return cmd_compare(a, cfg)
+    if a.cmd == "savings":
+        return cmd_savings(a, cfg)
     if a.cmd == "card" and a.since:
         a.days = a.days or 14
         return cmd_card_compare(a, cfg)

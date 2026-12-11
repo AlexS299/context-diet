@@ -167,5 +167,94 @@ class TokscopeTest(unittest.TestCase):
         self.assertFalse(out.exists())
 
 
+class SavingsTest(unittest.TestCase):
+    """savings: spend per prompt, the 14 days before the diet vs the last 7 days (what the statusline shows)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = Path(self.tmp.name)
+        self.day = datetime.fromtimestamp(NOW - 10 * 86400, timezone.utc).strftime("%Y-%m-%d")
+        self.cut = datetime.strptime(self.day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+
+    def transcripts(self, after_prompts=50, step=3600):
+        """Before: 20 prompts at 0.04 $ each. After: N prompts, `step` s apart, at 0.02 $ each (half per prompt)."""
+        lines = []
+        for i in range(20):
+            t = self.cut - 86400 - i * 3600
+            lines += [user(f"before {i}", NOW - t), asst(f"b{i}", NOW - t - 60, "claude-opus-5-5", 0, 0, 200_000, 0)]
+        for i in range(after_prompts):
+            t = NOW - step * (i + 1)
+            lines += [user(f"after {i}", NOW - t), asst(f"a{i}", NOW - t - 60, "claude-opus-5-5", 0, 0, 100_000, 0)]
+        proj = self.cfg / "projects" / "C--d"
+        proj.mkdir(parents=True)
+        (proj / "s.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def manifest(self, name, restored=False):
+        d = self.cfg / ".context-diet-archive" / name
+        d.mkdir(parents=True)
+        (d / "manifest.json").write_text(json.dumps({"restored": restored}), encoding="utf-8")
+
+    def diet_manifests(self):
+        self.manifest("20201001-100000", restored=True)  # restored: not the diet
+        self.manifest("20261101-090000-setup")  # a setup folder, earlier: not the diet
+        self.manifest(self.day.replace("-", "") + "-120000")
+
+    def test_cutover_is_the_earliest_open_diet_manifest(self):
+        self.diet_manifests()
+        self.assertEqual(ts.diet_cutover(self.cfg), datetime.strptime(self.day + " 12:00", "%Y-%m-%d %H:%M").timestamp())
+
+    def test_ok_with_fifty_prompts_after(self):
+        self.transcripts(after_prompts=50)
+        self.diet_manifests()
+        r = ts.savings(self.cfg)
+        self.assertEqual((r["status"], r["pct"], r["prompts_after"], r["cutover"]), ("ok", -50.0, 50, self.day))
+
+    def test_too_soon_after_the_diet_is_measuring(self):
+        self.transcripts(after_prompts=60, step=600)  # 10 hours of prompts
+        yesterday = datetime.fromtimestamp(NOW - 86400, timezone.utc).strftime("%Y-%m-%d")
+        r = ts.savings(self.cfg, since=yesterday)
+        self.assertEqual((r["status"], r["pct"], r["prompts_after"]), ("measuring", None, 60))
+
+    def test_measuring_under_fifty_prompts(self):
+        self.transcripts(after_prompts=5)
+        self.diet_manifests()
+        r = ts.savings(self.cfg)
+        self.assertEqual((r["status"], r["pct"], r["prompts_after"]), ("measuring", None, 5))
+
+    def test_since_replaces_the_manifest_cutover(self):
+        self.transcripts(after_prompts=50)
+        r = ts.savings(self.cfg, since=self.day)
+        self.assertEqual((r["status"], r["cutover"]), ("ok", self.day))
+
+    def test_no_diet(self):
+        r = ts.savings(self.cfg)
+        self.assertEqual((r["status"], r["cutover"]), ("no-diet", None))
+        self.assertEqual(ts.savings_line(r), "no diet yet")
+
+    def run_cli(self, argv):
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.cfg)}), redirect_stdout(buf):
+            ts.main(argv)
+        return buf.getvalue()
+
+    def test_write_file_shape_and_line(self):
+        self.transcripts(after_prompts=50)
+        self.diet_manifests()
+        self.assertEqual(self.run_cli(["savings", "--write"]),
+                         f"diet −50%/prompt since {self.day} (50 prompts after)\n")
+        saved = json.loads((self.cfg / "context-diet" / "savings.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(saved), {"status", "pct", "prompts_after", "cutover", "computed_at"})
+        self.assertEqual({k: v for k, v in saved.items() if k != "computed_at"},
+                         {"status": "ok", "pct": -50.0, "prompts_after": 50, "cutover": self.day})
+        self.assertGreaterEqual(saved["computed_at"], int(NOW) - 60)
+        self.assertEqual(list((self.cfg / "context-diet").glob("*.tmp")), [])  # temp file was replaced
+
+    def test_write_no_diet(self):
+        self.assertEqual(self.run_cli(["savings", "--write"]), "no diet yet\n")
+        saved = json.loads((self.cfg / "context-diet" / "savings.json").read_text(encoding="utf-8"))
+        self.assertEqual((saved["status"], saved["pct"], saved["cutover"]), ("no-diet", None, None))
+
+
 if __name__ == "__main__":
     unittest.main()
