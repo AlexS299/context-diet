@@ -1,0 +1,17 @@
+[
+  {
+    "id": "fix-bug",
+    "prompt": "The tests in test_calc.py fail. Fix the bug in calc.py. Do not change the tests.",
+    "check": "python -m unittest test_calc -q"
+  },
+  {
+    "id": "add-feature",
+    "prompt": "Add a function mode(xs) to calc.py that returns the most common value (smallest on ties) and a unittest for it in test_calc.py.",
+    "check": "python -c \"import calc; assert calc.mode([3,1,1,3,2]) == 1\" && python -m unittest test_calc -q"
+  },
+  {
+    "id": "explain",
+    "prompt": "Which function in calc.py is wrong for even-length input? Answer with the function name only.",
+    "check": "python -c \"import sys; sys.exit(0 if 'median' in open('answer.txt', encoding='utf-8').read().lower() else 1)\""
+  }
+]

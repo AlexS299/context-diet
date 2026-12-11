@@ -1,0 +1,190 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+    <img src="assets/banner-light.svg" alt="context-diet: measure where your Claude Code tokens go, cut what loads on every call, keep the quality" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/AlexS299/context-diet/actions/workflows/tests.yml"><img alt="tests" src="https://github.com/AlexS299/context-diet/actions/workflows/tests.yml/badge.svg"></a>
+  <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-3776ab">
+  <img alt="no dependencies" src="https://img.shields.io/badge/dependencies-none-2ea44f">
+  <img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude%20Code-plugin-d97757">
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  &nbsp;·&nbsp; <a href="README.he.md">עברית</a>
+</p>
+
+**Most of what Claude Code costs is not the answers. It is re-reading the same context on every call.**
+
+Every API call sends the whole context again: the system prompt, the description of every skill,
+agent and tool you have installed, and the whole conversation so far. The prompt cache makes each
+re-read cheap, but you pay for it on every call, and a long session makes hundreds of calls.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/spend-dark.svg">
+  <img src="assets/spend-light.svg" alt="Where the spend goes: 57% re-reading the context, 28% writing it to the cache, 14% model output" width="640">
+</picture>
+
+So the levers are **how big the context is** and **how many calls carry it**, not shorter answers.
+context-diet measures both on your own transcripts, trims what you never use (reversibly), stops
+long sessions from snowballing, and gives Claude a way of working, **Omega**: the expensive model plans
+and checks, and cheap Haiku workers do the bulk. All in one plugin.
+
+## Quick start
+
+```bash
+git clone https://github.com/AlexS299/context-diet && cd context-diet
+python scripts/tokscope.py                        # 1. where your tokens go, and what each fix would save
+python scripts/context_audit.py plan              # 2. what loads on every call vs. what you used in 60 days
+python scripts/context_audit.py apply plan.json   # 3. archive the unused (nothing is deleted)
+python scripts/context_audit.py setup             # 4. auto-compact at 200k + the lean statusline
+python scripts/omega.py init ~/code/my-project    # 5. per project: the Omega rules + progress docs
+```
+
+Then, inside Claude Code, add the skills, the hooks and the cheap workers:
+
+```
+/plugin marketplace add AlexS299/context-diet
+/plugin install context-diet@context-diet
+```
+
+Start a new session afterwards: Claude Code reads these lists only when a session starts.
+Undo anything with `python scripts/context_audit.py restore`, or bring back one item with `restore --only <name>`.
+Python 3.9+, standard library only, no network calls. Windows, macOS and Linux.
+
+## What's inside
+
+| Piece | What it does | Why it matters |
+|---|---|---|
+| **`tokscope`** | Reads your local transcripts: spend by type and model, the fixed context per call, context size, session length, cold-cache rebuilds. Then it replays your own calls to show what each change would have saved. `compare DATE` measures before and after; `card` makes a shareable image with numbers only. | You can't cut what you don't measure. |
+| **`context_audit`** | Lists every skill, agent, command and plugin that is described in every request, with its size and how often you used it. Archives the unused ones; `restore` puts them back byte for byte. | The list grows quietly. Mine went from 39k to 141k tokens per call in seven months. |
+| **`setup`** | Sets `autoCompactWindow` to 200k and installs the statusline. It refuses to run before the diet. | Above a fat baseline, a compact window compacts again and again and saves nothing. |
+| **statusline** | `Opus 5.5 · 141k/200k ▰▰▰▰▰▰▰▱▱▱ 71% · cache 59m` and a warning before the cache goes cold. | 14% of my spend went on rebuilding a cache that had expired during a break. |
+| **handoff hook** | Before a compaction and at session end it writes a note: recent prompts, files changed, open tasks. After a compaction it puts a short excerpt back. At the start of a session it shows the project's `docs/progress.md` Next and last two log lines (about 400 tokens). No LLM calls. | A compaction drops detail, and a new session shouldn't start from zero. |
+| **`recall.py`** | Greps the session transcript, including the part from before the compaction. | Get the exact line back instead of re-reading whole files. |
+| **`lean` skill** | Seven working habits in under 30 lines: batch repeated actions, search before reading, delegate bulk reading, compact before a break. | The habits that keep the context small. |
+| **`omega` skill, `omega.py init`** | The work method: plan, brief, delegate, check, review, and a wrap-up at session end that updates the docs and proposes skill edits for your approval. `init` adds the rules to a project's `CLAUDE.md` and creates `docs/progress.md`, `decisions.md` and `known-issues.md`. | Bulk work on a model that costs up to 40x less per token, and nothing is accepted until its check passes. |
+| **`worker-read`, `worker-write`, `reviewer`** | Haiku agents with an explicit `tools:` list: one reads and answers in `path:line` facts, one makes a code change and runs its check, one reviews a diff against its brief. | Measured on my machine: an agent without `tools:` starts at 108k tokens, one with it at 17k. |
+| **`repeats.py`** | Finds runs of browser, desktop and game-engine calls and tool sequences that repeat across sessions, with their cost. Shows tool names and command words only, unless you pass `--show`. | Tells you which work to turn into a script. |
+| **script hooks** | One names a saved script when your prompt matches its `SCRIPTS.md` line. The other nudges after four browser, desktop or Roblox calls in a row. | A script turns a 10-call flow into one call, every time after the first. |
+| **`shots.py`** | Screenshots of a page at 375, 1024 and 1440 px in one call. | The kit's first saved script, for the UI check. |
+| **`bench/`** | Three fixed tasks, run before and after, with a pass rate and tokens per task. | Prove it on your own machine instead of trusting mine. |
+
+## The work method: Omega
+
+The tools above shrink the context. Omega decides who carries it.
+
+- **The main session is the orchestrator.** It plans, writes briefs and checks results. Small things it does itself, because a brief costs more than a handful of tool calls.
+- **Bulk work goes to Haiku workers** with a brief: *Goal*, *Read* (exact paths), *Change*, and *Done when* (a command that must pass, or something visible). Independent briefs run in parallel, and two writers never touch the same files.
+- **Nothing is accepted unchecked.** The orchestrator runs the Done-when check itself. A non-trivial diff also goes to `reviewer`, and UI gets looked at in a browser at 375 px, plus 1024 and 1440 for web.
+- **Memory between sessions** lives in three short files: `docs/progress.md`, `decisions.md` and `known-issues.md`. A hook shows Next and the last log lines at the start of a session, so nobody reads the docs whole. At the end, the wrap-up updates them and proposes skill edits, which you approve.
+
+Why it saves: per token, Haiku 5.5 costs 1/40 of Opus 5.5, but only under 100k of context; above that it costs 5x more.
+So a worker has to start small. With an explicit `tools:` list, my workers start at 17k tokens instead of 108k.
+Measured on my last 30 days, the subagents' work cost $623 on Haiku and Sonnet. The same tokens on Opus 5.5 would
+have cost $2,465. That's 4x, not 40x, because most of my workers started above 100k. The `tools:` lists fix that.
+
+## Saving more over time: scripts are memory
+
+The diet is a one-off. What keeps saving is not doing the same work twice:
+
+1. **Find what repeats.** `python scripts/repeats.py` mines your transcripts for runs of browser, desktop and game-engine calls, and for tool sequences that come back across sessions, with what they cost. In my last 30 days: 769 runs of four or more such calls in a row, 8,973 calls, $556, 11% of the spend. The most expensive repeated sequence was a Roblox Studio check loop (run code, take a screenshot, run code) in 6 sessions.
+2. **Turn it into a script.** A mechanical task of four or more steps that could come back becomes a script that takes arguments and prints a short summary. It gets one line in `SCRIPTS.md`, with `Run:` and `Keys:` in the words you would use, in any language. The `lean` skill says when; the wrap-up asks at the end of every session.
+3. **Recall it for free.** A hook matches each prompt against the `SCRIPTS.md` indexes (the project's and `~/.claude/context-diet/scripts/`) and names a script that fits. No match, no tokens.
+4. **Catch it live.** On the 4th browser, desktop or Roblox call in a row, a hook tells Claude to batch the rest or script them.
+5. **Check it worked:** `tokscope compare DATE`.
+
+The first script ships with the kit. `python scripts/shots.py URL` takes screenshots at 375, 1024 and 1440 px in one call: the UI check that used to take six to nine browser calls. Widths under 500 px go through an iframe of exactly that width, because headless Chrome won't lay a page out narrower.
+
+## The numbers (one developer, n = 1)
+
+Seven months of my own Claude Code history: 230 days, about 76,000 API calls. Money is
+API-equivalent (list prices); on a subscription it tracks how fast you reach your limits.
+
+**Measured, last 30 days:** 171 sessions, 402 subagent runs, 47,595 API calls, $5.2k API-equivalent.
+
+| Measure | Value |
+|---|---|
+| Fixed context per call, before any work | **135k** tokens (subagents: 112k) |
+| Average context per call | **418k** tokens |
+| Spend on calls with more than 200k of context | **89%** |
+| Calls per session | median 38, 90th percentile 294 |
+| Spend on rebuilding a cold cache | **14%** (216 breaks of over an hour) |
+| Model output (thinking, tool calls and text) | 14% (the visible text alone was about 0.3%) |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/baseline-dark.svg">
+  <img src="assets/baseline-light.svg" alt="Fixed context per call by month: 39k in May, 141k in December" width="640">
+</picture>
+
+**Simulated on the same calls:**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/savings-dark.svg">
+  <img src="assets/savings-light.svg" alt="Simulated saving: diet 16%, auto-compact alone 1%, diet plus auto-compact 45%, subagents 23%, all together 42%" width="640">
+</picture>
+
+Two things stand out. Shorter answers barely matter: the visible text was 0.3% of the spend.
+And **order matters**: auto-compact without the diet saves almost nothing, because each compaction
+lands back just under the window.
+Over the full 230 days the same simulation gives −49%.
+
+These are upper bounds. The simulation assumes the same work gets done with the same quality.
+Measure your real before and after with `tokscope compare` and `bench/` (below).
+
+## How the simulation works
+
+`tokscope` replays every API call from your transcripts with its real token counts and prices them
+at the current list price of its model, cache reads and writes included. Calls are de-duplicated by
+message id, so resumed sessions are not counted twice.
+
+- **Diet:** each call's context shrinks by the difference between your fixed context (the first call of the session) and the target.
+- **Auto-compact:** when the context passes the window, it adds one compaction call: it reads the context and writes a summary sized like your real summaries. The context then drops to fixed context + K, where K is calibrated from your own compactions (mine: 50k). For the next 10 calls it adds ~11k of re-reads, for files the model opens again.
+- **Cold rebuilds** that already happened are re-priced at the smaller size.
+
+Full details and limits: [docs/METHOD.md](docs/METHOD.md).
+
+## Measure your own before and after
+
+```bash
+python scripts/tokscope.py compare 2026-12-11 --days 14    # 14 days before vs. after the change
+python bench/run.py run --label before                     # 3 tasks x 5 runs; spends real tokens
+python bench/run.py run --label after                      # after the change
+python bench/run.py compare before after
+python scripts/tokscope.py card --out my-diet.svg          # shareable card, percentages only
+```
+
+`compare` reports spend per prompt, so it doesn't matter how much you worked in each window.
+
+<p align="center"><img src="assets/card.png" alt="Example share card" width="600"></p>
+
+## Safe by design
+
+- **Nothing is deleted.** Items move to `~/.claude/.context-diet-archive/<time>/` with a manifest after every step. `restore` checks hashes and never overwrites a file you changed later.
+- **Nothing leaves your machine.** All reading is local. Output is totals only. Project names are hashed unless you pass `--names`, and the card shows percentages only.
+- **Hooks can't break a session.** They always exit 0, time out after 10 s and read at most the last 16 MB of a transcript.
+- **Respects `CLAUDE_CONFIG_DIR`.**
+
+## FAQ
+
+**Does a terse "caveman" answer style save money?** Hardly. Output was 14% of my spend, and the visible text
+was about 0.3%: most of the output is thinking and tool calls. Keep a terse style if you like it, not for the bill.
+
+**Will archiving break a skill I need?** The audit only archives what you haven't used in 60 days and
+what isn't mentioned in your `CLAUDE.md` files or memory. If you need one back: `restore --only <name>`.
+
+**Why not just `/compact` more often?** Every compaction rebuilds the context around the same fixed part.
+If that part is 140k, a 200k window compacts every few calls. Shrink the fixed part first.
+
+**I'm on a subscription. Does this matter?** Yes. Your limits are counted in the same tokens. The
+dollars are an API-equivalent yardstick.
+
+## Related tools
+
+[ccusage](https://github.com/ryoppippi/ccusage) reports usage. Tool-output compressors shrink what tools return.
+context-diet works on what those leave alone: the fixed context sent with every call, and the length
+of the sessions that carry it.
+
+## License
+
+[MIT](LICENSE). The numbers above come from one person's history (n = 1). Yours will differ: run `tokscope` and see.

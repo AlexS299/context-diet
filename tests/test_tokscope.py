@@ -1,0 +1,121 @@
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import tokscope as ts  # noqa: E402
+
+NOW = time.time()
+
+
+def iso(sec_ago):
+    return datetime.fromtimestamp(NOW - sec_ago, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def asst(mid, ago, model, inp, cw, cr, out, cw1=None, side=False):
+    u = {"input_tokens": inp, "cache_creation_input_tokens": cw, "cache_read_input_tokens": cr, "output_tokens": out}
+    if cw1 is not None:
+        u["cache_creation"] = {"ephemeral_5m_input_tokens": cw - cw1, "ephemeral_1h_input_tokens": cw1}
+    d = {"type": "assistant", "timestamp": iso(ago), "message": {"id": mid, "model": model, "usage": u}}
+    if side:
+        d["isSidechain"] = True
+    return json.dumps(d, separators=(",", ":"))
+
+
+def user(text, ago, **kw):
+    return json.dumps({"type": "user", "timestamp": iso(ago), "message": {"role": "user", "content": text}, **kw},
+                      separators=(",", ":"))
+
+
+class TokscopeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = Path(self.tmp.name)
+        proj = self.cfg / "projects" / "C--p"
+        (proj / "s1" / "subagents").mkdir(parents=True)
+        day = 2 * 86400
+        (proj / "s1.jsonl").write_text("\n".join([
+            user("hello", day + 10),
+            user("<command-name>/clear</command-name>", day + 9),
+            user("x", day + 8, isMeta=True),
+            asst("a", day, "claude-opus-5-5", 10, 100_000, 0, 1000, cw1=100_000),
+            asst("b", day - 60, "claude-opus-5-5", 10, 2000, 100_000, 500, cw1=2000),
+            asst("b", day - 60, "claude-opus-5-5", 10, 2000, 100_000, 500, cw1=2000),  # same message, 2nd block
+            "{not json",
+        ]) + "\n", encoding="utf-8")
+        (proj / "s1" / "subagents" / "agent-x.jsonl").write_text(
+            asst("s", day - 30, "claude-haiku-5-5", 5, 50_000, 0, 100) + "\n", encoding="utf-8")
+        # a resumed session: its first line is a copy of message "a"
+        (proj / "s2.jsonl").write_text("\n".join([
+            asst("a", day, "claude-opus-5-5", 10, 100_000, 0, 1000, cw1=100_000),
+            asst("c", day - 600, "claude-opus-5-5", 10, 0, 101_000, 200),
+        ]) + "\n", encoding="utf-8")
+        self.D = ts.load(self.cfg, NOW - 30 * 86400, NOW + 60)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_prices_hand_computed(self):
+        # opus 5.5: $4 in, $20 out, $0.20 cache read, 1 h write = 2 x input
+        a = (10 * 4 + 100_000 * 8 + 1000 * 20) / 1e6
+        b = (10 * 4 + 2000 * 8 + 100_000 * 0.2 + 500 * 20) / 1e6
+        c = (10 * 4 + 101_000 * 0.2 + 200 * 20) / 1e6
+        s = (5 * 0.1 + 50_000 * 1.25 * 0.1 + 100 * 0.5) / 1e6  # haiku 5.5 under 100k, 5 min write
+        r = ts.analyze(self.D)
+        self.assertAlmostEqual(r["spend"], a + b + c + s, places=9)
+        self.assertAlmostEqual(r["spend_sub"], s, places=9)
+        at_opus = (5 * 4 + 50_000 * 1.25 * 4 + 100 * 20) / 1e6  # the same subagent tokens at opus 5.5 prices
+        self.assertAlmostEqual(r["delegation"]["at_main_model"], at_opus, places=9)
+        self.assertEqual(r["calls"], 4)  # duplicates dropped
+        self.assertEqual(r["prompts"], 1)  # tags and isMeta are not prompts
+
+    def test_haiku_long_prompt_tier(self):
+        self.assertEqual(ts.price("claude-haiku-5-5", 120_000), ts.HAIKU55_LONG)
+        self.assertEqual(ts.price("claude-opus-4-1-20250805", 1)[0], 15)
+        self.assertEqual(ts.price("claude-opus-4-5-20251101", 1)[0], 5)
+        self.assertIsNone(ts.price("<synthetic>", 1))
+
+    def test_resumed_session_has_no_baseline(self):
+        self.assertTrue(any(k.endswith("s2.jsonl") for k in self.D["nobase"]))
+        self.assertFalse(any(k.endswith("s1.jsonl") for k in self.D["nobase"]))
+
+    def test_simulation_without_changes_equals_actual(self):
+        cal = dict(k=42_000, summary=8000, rehydrate=11_000)
+        for cs in ts.sessions(self.D["calls"]).values():
+            sim, n = ts.simulate(cs, cs[0].ctx, None, None, cal)
+            self.assertAlmostEqual(sim, sum(ts.call_cost(c) for c in cs), places=9)
+            self.assertEqual(n, 0)
+
+    def test_diet_and_cap_reduce_a_long_session(self):
+        cs = [ts.Call(i * 60, "claude-opus-5-5", "s", False, "p", 10, 3000 if i else 150_000, 0,
+                      150_000 + 3000 * (i - 1) if i else 0, 400) for i in range(120)]
+        cal = dict(k=42_000, summary=8000, rehydrate=11_000)
+        actual = sum(ts.call_cost(c) for c in cs)
+        diet, _ = ts.simulate(cs, 150_000, 50_000, None, cal)
+        both, n = ts.simulate(cs, 150_000, 50_000, 200_000, cal)
+        self.assertLess(diet, actual)
+        self.assertLess(both, diet)
+        self.assertGreater(n, 0)
+
+    def test_cli_report_and_compare(self):
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+        try:
+            for argv in ([], ["--json"], ["--projects"], ["compare", datetime.fromtimestamp(NOW - 86400, timezone.utc).strftime("%Y-%m-%d"), "--days", "5"]):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    ts.main(argv)
+                self.assertTrue(buf.getvalue().strip(), argv)
+                self.assertNotIn("C--p", buf.getvalue())  # project names stay hidden by default
+        finally:
+            del os.environ["CLAUDE_CONFIG_DIR"]
+
+
+if __name__ == "__main__":
+    unittest.main()

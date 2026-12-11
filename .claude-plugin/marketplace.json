@@ -1,0 +1,14 @@
+{
+  "name": "context-diet",
+  "description": "Measure where your Claude Code tokens go and cut what loads on every call.",
+  "owner": {
+    "name": "AlexS299"
+  },
+  "plugins": [
+    {
+      "name": "context-diet",
+      "source": "./",
+      "description": "Measure where your Claude Code tokens go, cut what loads on every call, keep long sessions cheap, work the Omega way (the main model plans and checks, cheap Haiku workers do the bulk), and turn repeated work into saved scripts."
+    }
+  ]
+}

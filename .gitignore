@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.context-diet/
+plan.json
+bench/results/
+graphify-out/

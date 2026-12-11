@@ -1,0 +1,62 @@
+{
+  "description": "context-diet: handoff notes around compaction, the project's progress at session start, saved-script hints for a prompt, and a nudge on long runs of browser/desktop calls (no LLM calls)",
+  "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff.py\" 2>/dev/null || python -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff.py\" 2>/dev/null || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff.py\" 2>/dev/null || python -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff.py\" 2>/dev/null || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff.py\" 2>/dev/null || python -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff.py\" 2>/dev/null || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "python3 -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts_hint.py\" 2>/dev/null || python -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts_hint.py\" 2>/dev/null || true"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__.*([Bb]rowser|[Cc]omputer|chrome|Roblox|playwright).*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "python3 -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/repeat_nudge.py\" 2>/dev/null || python -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/repeat_nudge.py\" 2>/dev/null || true"
+          }
+        ]
+      }
+    ]
+  }
+}
