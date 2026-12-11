@@ -9,7 +9,7 @@ Stdlib only, Python 3.9+. Respects CLAUDE_CONFIG_DIR.
 import json, os, re, sys
 from pathlib import Path
 
-ENTRY = re.compile(r"`[^`\s]+\.(?:py|sh|ps1|js|mjs)`")
+ENTRY = re.compile(r"`[^`\s]+\.(?:py|sh|ps1|js|mjs|ts|luau|lua|sql)`")
 STOP = {"the", "and", "for", "with", "this", "that", "from", "into", "run", "use", "using",
         "python", "script", "scripts", "file", "files", "keys", "then"}
 HEB_PREFIX = "הובלמשכ"  # Hebrew prefix letters: ה ו ב ל מ ש כ
@@ -17,6 +17,7 @@ MIN_SCORE = 2
 TOP = 3
 ENTRY_LIMIT = 240
 TEXT_LIMIT = 900  # shortcut: a long index path can cut the Indexes tail, raise it if that matters
+NOT_USER = ("<task-notification>", "<agent-message")  # background events and agent reports, not the user asking
 HEADER = "Saved scripts that may fit this task (run one instead of redoing the steps; check its usage line first):\n"
 
 
@@ -69,7 +70,8 @@ def hint_text(prompt, cwd):
     if not hits:
         return None
     top = sorted(hits, key=lambda h: -h[0])[:TOP]
-    text = HEADER + "\n".join(line.rstrip()[:ENTRY_LIMIT] for _, line in top)
+    # Keys are for matching only: drop them so the Run: part fits the limit
+    text = HEADER + "\n".join(line.partition("Keys:")[0].rstrip()[:ENTRY_LIMIT] for _, line in top)
     text += "\nIndexes: " + ", ".join(str(p) for p in used)
     return text[:TEXT_LIMIT]
 
@@ -84,7 +86,7 @@ def main():
     if not isinstance(data, dict) or data.get("hook_event_name") != "UserPromptSubmit":
         return
     prompt = data.get("prompt")
-    if not isinstance(prompt, str) or "<task-notification>" in prompt:  # background-task events aren't the user asking
+    if not isinstance(prompt, str) or any(m in prompt for m in NOT_USER):
         return
     cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else ""
     text = hint_text(prompt, cwd)

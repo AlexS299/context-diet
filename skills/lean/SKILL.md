@@ -15,6 +15,8 @@ full answers, tests and checks stay. Cut repetition, not substance.
    previous result go into one batch call (`browser_batch`, `computer_batch`, one `execute_luau`,
    or one Python script) that prints a summary of 30 lines or fewer. Steps that need the last
    screenshot stay step by step.
+   Roblox Studio check: one `execute_luau` with the text of
+   `${CLAUDE_SKILL_DIR}/../../scripts/roblox/studio_state.luau` (player, UI problems, last errors).
 3. **Scripts are memory.** Before a mechanical task (a check, build, export, data fix, browser flow),
    look for a saved script: a hook suggests matches from `SCRIPTS.md`; else grep the project's
    `scripts/SCRIPTS.md` and `~/.claude/context-diet/scripts/SCRIPTS.md`. If one fits, run it. If you do

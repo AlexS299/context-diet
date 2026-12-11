@@ -9,7 +9,8 @@ unless you ask for them (--projects, --names).
   python tokscope.py --days 90 --json        same, machine-readable
   python tokscope.py --baseline 40000 --cap 150000      what-if with your own numbers
   python tokscope.py compare 2026-12-11 --days 14       measured: 14 days before vs after a change
-  python tokscope.py card --out my-diet.svg  a shareable card (numbers only)
+  python tokscope.py card --out my-diet.png  a shareable card (numbers only; 1200 x 630 PNG, or .svg)
+  python tokscope.py card --since 2026-12-11 --days 14  the same card, before and after a change
 
 Money is "API-equivalent": what the same tokens cost at Anthropic's list prices.
 On a subscription you don't pay this, but it is proportional to how fast you hit your limits.
@@ -17,8 +18,11 @@ On a subscription you don't pay this, but it is proportional to how fast you hit
 import argparse
 import hashlib
 import json
+import shutil
 import statistics
+import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter, defaultdict, namedtuple
 from datetime import datetime, timezone
@@ -26,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from context_audit import cfg_dir  # noqa: E402
+from shots import find_browser  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -363,17 +368,23 @@ def window_metrics(D, lo, hi):
     main = [cs for s, cs in S.items() if not cs[0].sub and s not in D["nobase"]]
     mc = [c for cs in S.values() if not cs[0].sub for c in cs]
     sp = sum(call_cost(c) for c in calls)
-    return {"days": days, "prompts": prompts, "spend/day": sp / days, "spend/prompt": sp / prompts if prompts else 0,
+    return {"days": days, "calls": len(calls), "prompts": prompts, "spend/day": sp / days,
+            "spend/prompt": sp / prompts if prompts else 0,
             "baseline": med([cs[0].ctx for cs in main]), "avg context": sum(c.ctx for c in mc) / len(mc) if mc else 0,
             "calls/prompt": len(mc) / prompts if prompts else 0}
 
 
-def cmd_compare(a, cfg):
-    cut = datetime.fromisoformat(a.cutover).replace(tzinfo=timezone.utc).timestamp() if "T" not in a.cutover \
-        else parse_ts(a.cutover)
-    lo, hi = cut - a.days * 86400, min(cut + a.days * 86400, time.time())
+def before_after(cfg, cutover, days):
+    """Window metrics for `days` before and after a change date: compare and the before/after card both use this."""
+    cut = datetime.fromisoformat(cutover).replace(tzinfo=timezone.utc).timestamp() if "T" not in cutover \
+        else parse_ts(cutover)
+    lo, hi = cut - days * 86400, min(cut + days * 86400, time.time())
     D = load(cfg, lo, hi)
-    A, B = window_metrics(D, lo, cut), window_metrics(D, cut, hi)
+    return window_metrics(D, lo, cut), window_metrics(D, cut, hi)
+
+
+def cmd_compare(a, cfg):
+    A, B = before_after(cfg, a.cutover, a.days)
     if a.json:
         return print(json.dumps({"before": A, "after": B}, indent=2))
     print(f"before {a.cutover} ({A['days']:.0f} d) vs after ({B['days']:.1f} d)\n")
@@ -385,6 +396,54 @@ def cmd_compare(a, cfg):
     print("\n  spend/prompt is the fair number: it does not care how much you worked.")
     if B["days"] < 7:
         print(f"  Only {B['days']:.1f} days after the change so far; give it a week before trusting this.")
+
+
+def cmd_card_compare(a, cfg):
+    A, B = before_after(cfg, a.since, a.days)
+    if not B["calls"]:
+        sys.exit(f"no Claude Code calls in the {a.days} days after {a.since}, so there is no after to show yet")
+    if not A["calls"]:
+        sys.exit(f"no Claude Code calls in the {a.days} days before {a.since}, so there is nothing to compare")
+    from card import THEMES, compare_card  # noqa: E402
+    return write_card(compare_card(A, B), a.out, THEMES["dark"]["bg"])
+
+
+def shot_cmd(browser, page, png, profile):
+    """Headless Chrome/Edge command: screenshot `page` at exactly 1200 x 630 into `png`, with its own profile."""
+    return [browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+            f"--user-data-dir={profile}", "--virtual-time-budget=4000",
+            "--window-size=1200,630", f"--screenshot={png}", page]
+
+
+def write_card(svg, out, bg):
+    """NAME.png: the card as a 1200 x 630 screenshot. No Chrome or Edge: NAME.svg instead, and a line saying why."""
+    if not str(out).lower().endswith(".png"):
+        Path(out).write_text(svg, encoding="utf-8")
+        return print(f"wrote {out}")
+    browser = find_browser()
+    if not browser:
+        out = str(Path(out).with_suffix(".svg"))
+        Path(out).write_text(svg, encoding="utf-8")
+        return print(f"wrote {out}: no Chrome or Edge found, so no PNG (set CHROME_PATH to one)")
+    png = Path(out).resolve()
+    png.unlink(missing_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="tokscope-card-"))
+    try:
+        (tmp / "card.svg").write_text(svg, encoding="utf-8")
+        (tmp / "card.html").write_text(
+            f'<!doctype html><meta charset="utf-8"><style>html,body{{margin:0;overflow:hidden;background:{bg}}}'
+            f'img{{display:block}}</style><img src="card.svg" width="1200" height="630">', encoding="utf-8")
+        (tmp / "profile").mkdir()
+        try:
+            subprocess.run(shot_cmd(browser, (tmp / "card.html").as_uri(), png, tmp / "profile"),
+                           capture_output=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if not png.is_file():
+        sys.exit(f"{browser} made no image; try CHROME_PATH=<browser> or --out NAME.svg")
+    return print(f"wrote {out}")
 
 
 def project_table(D, names):
@@ -408,7 +467,8 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--projects", action="store_true", help="spend per project (hashed names)")
     ap.add_argument("--names", action="store_true", help="with --projects: show real folder names")
-    ap.add_argument("--out", default="tokscope-card.svg", help="card: output file")
+    ap.add_argument("--out", default="tokscope-card.svg", help="card: output file, NAME.png (1200 x 630) or NAME.svg")
+    ap.add_argument("--since", default=None, help="card: the date of a change, YYYY-MM-DD: before/after card")
     a = ap.parse_args(argv)
     cfg = cfg_dir()
     if a.cmd == "compare":
@@ -416,6 +476,9 @@ def main(argv=None):
             sys.exit("usage: tokscope.py compare YYYY-MM-DD [--days 14]")
         a.days = a.days or 14
         return cmd_compare(a, cfg)
+    if a.cmd == "card" and a.since:
+        a.days = a.days or 14
+        return cmd_card_compare(a, cfg)
     a.days = a.days or 30
     now = time.time()
     D = load(cfg, now - a.days * 86400, now + 60)
@@ -423,9 +486,8 @@ def main(argv=None):
         sys.exit(f"no Claude Code transcripts in the last {a.days} days under {cfg / 'projects'}")
     r = analyze(D, a.baseline, a.cap, a.sub_baseline)
     if a.cmd == "card":
-        from card import render  # noqa: E402
-        Path(a.out).write_text(render(r, a.days), encoding="utf-8")
-        return print(f"wrote {a.out}")
+        from card import THEMES, render  # noqa: E402
+        return write_card(render(r, a.days), a.out, THEMES["dark"]["bg"])
     if a.json:
         return print(json.dumps(r, indent=2, default=float))
     print(report(r, a.days))

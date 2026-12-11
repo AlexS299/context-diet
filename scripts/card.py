@@ -14,6 +14,7 @@ THEMES = {
 }
 SANS = "system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
 MONO = "ui-monospace,'SF Mono','Cascadia Code',Menlo,Consolas,monospace"
+REPO = "github.com/AlexS299/context-diet"
 
 
 def text(x, y, s, size, fill, weight=400, anchor="start", font=SANS, extra=""):
@@ -123,7 +124,7 @@ def baseline_chart(by_month, t):
     return svg(W, h, "".join(body), t, title)
 
 
-def render(r, days, theme="dark", url="github.com/AlexS299/context-diet"):
+def render(r, days, theme="dark", url=REPO):
     """The share card, 1200 x 630 (the size social sites expect). Percentages and token counts only."""
     t = THEMES[theme]
     k = lambda n: f"{n / 1000:.0f}k"  # noqa: E731
@@ -143,6 +144,30 @@ def render(r, days, theme="dark", url="github.com/AlexS299/context-diet"):
         b.append(f'<line x1="700" y1="{y + 22}" x2="1136" y2="{y + 22}" stroke="{t["grid"]}"/>')
     b.append(text(64, 598, f"Measured on my own machine with tokscope · {url}", 18, t["ink2"]))
     return svg(1200, 630, "".join(b), t, "Where my Claude Code tokens go")
+
+
+def compare_card(A, B, theme="dark"):
+    """Before/after share card, 1200 x 630, from two tokscope.window_metrics() results. Percentages and tokens only."""
+    t = THEMES[theme]
+    k = lambda n: f"{n / 1000:.0f}k"  # noqa: E731
+    pct = lambda x, y: f"{y / x - 1:+.0%}".replace("-", "−") if x else "n/a"  # noqa: E731
+    title = "My Claude Code, before and after context-diet"
+    rows = [("Cost per day (API-equivalent)", None, "spend/day"),
+            ("Average context per call", k, "avg context"),
+            ("Fixed context per call (baseline)", k, "baseline")]
+    b = [text(64, 72, "context-diet", 24, t["ink2"], 600, font=MONO),
+         text(1136, 72, f"{round(A['days'], 1):g} d before · {round(B['days'], 1):g} d after · {A['calls'] + B['calls']:,} API calls",
+              20, t["ink2"], anchor="end"),
+         text(64, 150, title, 40, t["ink"], 700)]
+    for i, (label, fmt, key) in enumerate(rows):
+        y = 200 + i * 118
+        b.append(text(64, y + 26, label, 22, t["ink2"]))
+        if fmt:  # cost is shown as a change only, never in dollars
+            b.append(text(64, y + 80, f"{fmt(A[key])} → {fmt(B[key])}", 40, t["ink"], 700))
+        b.append(text(1136, y + 80, pct(A[key], B[key]), 52, t["ink"], 800, "end"))
+        b.append(f'<line x1="64" y1="{y + 100}" x2="1136" y2="{y + 100}" stroke="{t["grid"]}"/>')
+    b.append(text(64, 598, f"Measured on my own machine with tokscope · {REPO}", 18, t["ink2"]))
+    return svg(1200, 630, "".join(b), t, title)
 
 
 def banner(t, w=1280, h=320):

@@ -1,6 +1,8 @@
+import importlib.util
 import itertools
 import json
 import os
+import py_compile
 import subprocess
 import sys
 import tempfile
@@ -41,12 +43,22 @@ class RepeatsTest(unittest.TestCase):
     def session(self, name, lines):
         (self.proj / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    def run_cli(self):
+    def run_script(self, *args):
         env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.cfg))
-        r = subprocess.run([sys.executable, "-X", "utf8", str(SCRIPT), "--json"], env=env,
-                           capture_output=True, encoding="utf-8")
+        return subprocess.run([sys.executable, "-X", "utf8", str(SCRIPT), *args], env=env,
+                              capture_output=True, encoding="utf-8")
+
+    def run_cli(self):
+        r = self.run_script("--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
+
+    def bash_sessions(self, runs):
+        """One session per command list, oldest first; same first two words, so one signature sequence."""
+        for k, cmds in enumerate(runs):
+            ago = 9000 - 3000 * k  # later sessions are newer
+            self.session(f"s{k}.jsonl", [msg(f"s{k}-{i}", [tool("Bash", {"command": c})], ago=ago)
+                                         for i, c in enumerate(cmds)])
 
     def test_runs_of_four_or_more_batchable_calls(self):
         browser = "mcp__Claude_Browser__computer"
@@ -79,6 +91,54 @@ class RepeatsTest(unittest.TestCase):
         self.session("s6-resumed.jsonl", [msg("m1", [npm], usage)])  # resumed copy of the same message
         hand = (1000 * 4 + 2000 * 1.25 * 4 + 3000 * 0.2 + 500 * 20) / 1e6  # opus 5.5: $0.0246
         self.assertAlmostEqual(self.run_cli()["spend"], hand, places=9)
+
+    def test_draft_writes_latest_bash_occurrence_and_never_overwrites(self):
+        self.bash_sessions([["npm test", "git add -A", "git commit -m one"],
+                            ["npm test -- --watch=false", "git add .", "git commit -m two"],
+                            ["npm test --silent", "git add src", "git commit -m three"]])
+        out = Path(self.tmp.name, "out")
+        r = self.run_script("--draft", "1", "--out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        path = out / "draft_1.py"
+        py_compile.compile(str(path), doraise=True)
+        spec = importlib.util.spec_from_file_location("draft_1", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.COMMANDS, [("Bash", "npm test --silent"), ("Bash", "git add src"),
+                                        ("Bash", "git commit -m three")])
+        before = path.read_text(encoding="utf-8")
+        again = self.run_script("--draft", "1", "--out", str(out))
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("not overwriting", again.stderr)
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_draft_runner_stops_at_first_failure(self):
+        self.bash_sessions([["echo one", "echo two", "exit 3"]] * 3)
+        out = Path(self.tmp.name, "out")
+        self.assertEqual(self.run_script("--draft", "1", "--out", str(out)).returncode, 0)
+        r = subprocess.run([sys.executable, str(out / "draft_1.py")], capture_output=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("[3/3] Bash exit 3", r.stdout)
+        self.assertIn("stopped at step 3", r.stdout)
+        self.assertLessEqual(len(r.stdout.splitlines()), 30)
+
+    def test_draft_with_mcp_tool_writes_batching_advice(self):
+        steps = [("Bash", {"command": "npm test"}), ("mcp__Claude_Browser__computer", {"action": "click"}),
+                 ("Read", {"file_path": "a.py"})]
+        for s in ("s3", "s4", "s5"):
+            self.session(f"{s}.jsonl", [msg(f"{s}-{i}", [tool(n, inp)]) for i, (n, inp) in enumerate(steps)])
+        out = Path(self.tmp.name, "out")
+        r = self.run_script("--draft", "1", "--out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((out / "draft_1.py").exists())
+        self.assertIn("browser_batch", r.stdout)
+        self.assertLessEqual(len(r.stdout.splitlines()), 15)
+
+    def test_draft_out_of_range_exits_2(self):
+        self.bash_sessions([["npm test", "git add -A", "git commit -m one"]] * 3)
+        r = self.run_script("--draft", "2", "--out", str(Path(self.tmp.name, "out")))
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
 
 
 class SignatureTest(unittest.TestCase):

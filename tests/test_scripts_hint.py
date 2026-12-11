@@ -44,7 +44,8 @@ class ScriptsHintTest(unittest.TestCase):
     def test_english_prompt_matches_project_index(self):
         self.write_index(self.proj_index, "# Scripts", SITE)
         ctx = self.context(self.ask(PROMPT_EN))
-        self.assertIn(SITE, ctx)
+        self.assertIn(SITE.partition("Keys:")[0].rstrip(), ctx)
+        self.assertNotIn("Keys:", ctx)  # keys match prompts; they are not shown
         self.assertTrue(ctx.endswith("\nIndexes: " + str(self.proj_index)))
 
     def test_hebrew_prompt_matches_hebrew_keys(self):
@@ -64,9 +65,14 @@ class ScriptsHintTest(unittest.TestCase):
         self.write_index(self.proj_index, "- `tok.py` — token report. Run: `python C:/Users/dev/kit/scripts/tok.py`. Keys: tokens")
         self.assertEqual(self.ask("open C:/Users/dev/kit/scripts/other.py").stdout, b"")
 
+    def test_luau_entry_matches(self):
+        self.write_index(self.proj_index, "- `studio_state.luau` — Studio check in one call. Keys: playtest, סטודיו")
+        self.assertIn("studio_state.luau", self.context(self.ask("תבדוק בסטודיו את המשחק")))
+
     def test_task_notification_prints_nothing(self):
         self.write_index(self.proj_index, "- `tok.py` — token report. Keys: tokens, cost")
         self.assertEqual(self.ask("<task-notification> tokens cost </task-notification>").stdout, b"")
+        self.assertEqual(self.ask("Another session sent a message:\n<agent-message from=\"x\"> tokens cost").stdout, b"")
 
     def test_key_words_count_double(self):
         self.write_index(self.proj_index, "- `ping.sh` — checks uptime. Keys: latency")

@@ -5,9 +5,11 @@ import sys
 import tempfile
 import time
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import tokscope as ts  # noqa: E402
@@ -116,6 +118,53 @@ class TokscopeTest(unittest.TestCase):
                 self.assertNotIn("C--p", buf.getvalue())  # project names stay hidden by default
         finally:
             del os.environ["CLAUDE_CONFIG_DIR"]
+
+    def card_since(self, lines, since):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d)
+            (cfg / "projects" / "C--q").mkdir(parents=True)
+            (cfg / "projects" / "C--q" / "q.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            out = cfg / "c.svg"
+            os.environ["CLAUDE_CONFIG_DIR"] = str(cfg)
+            try:
+                with redirect_stdout(io.StringIO()):
+                    ts.main(["card", "--since", since, "--days", "1", "--out", str(out)])
+            finally:
+                del os.environ["CLAUDE_CONFIG_DIR"]
+            return out.read_text(encoding="utf-8")
+
+    def test_card_since_is_before_and_after(self):
+        day = datetime.fromtimestamp(NOW - 3 * 86400, timezone.utc).strftime("%Y-%m-%d")
+        cut = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+        before = asst("p1", NOW - (cut - 3600), "claude-opus-5-5", 10, 40_000, 0, 100)
+        after = asst("p2", NOW - (cut + 3600), "claude-opus-5-5", 10, 0, 300_000, 100)
+        svg = self.card_since([before, after], day)
+        ET.fromstring(svg)
+        self.assertIn("40k → 300k", svg)  # average context and baseline, before -> after
+        self.assertIn("+650%", svg)
+        self.assertIn("−69%", svg)  # cost per day: 0.202 -> 0.062 dollars
+        self.assertNotIn("$", svg)
+        with self.assertRaises(SystemExit) as e:  # no calls after the change
+            self.card_since([before], day)
+        self.assertIn("after", str(e.exception))
+
+    def test_card_png_command(self):
+        profile = Path(self.tmp.name) / "profile"
+        cmd = ts.shot_cmd("chrome", "file:///x/card.html", Path("c.png"), profile)
+        self.assertEqual(cmd[0], "chrome")
+        self.assertIn("--window-size=1200,630", cmd)
+        self.assertIn(f"--screenshot={Path('c.png')}", cmd)
+        self.assertIn(f"--user-data-dir={profile}", cmd)
+        self.assertEqual(cmd[-1], "file:///x/card.html")
+
+    def test_card_png_without_a_browser_writes_svg(self):
+        out = Path(self.tmp.name) / "c.png"
+        buf = io.StringIO()
+        with mock.patch.object(ts, "find_browser", return_value=None), redirect_stdout(buf):
+            ts.write_card("<svg/>", str(out), "#000000")
+        self.assertEqual(out.with_suffix(".svg").read_text(encoding="utf-8"), "<svg/>")
+        self.assertIn("no Chrome or Edge", buf.getvalue())
+        self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

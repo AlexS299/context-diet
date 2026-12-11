@@ -24,6 +24,18 @@ class CardTest(unittest.TestCase):
             self.assertIn("141k", figs[3])
             self.assertIn("−42%", figs[0])
 
+    def test_before_after_card(self):
+        A = {"days": 14.0, "calls": 9000, "spend/day": 120.0, "avg context": 400_000, "baseline": 135_000}
+        B = {"days": 14.0, "calls": 7000, "spend/day": 60.0, "avg context": 300_000, "baseline": 50_000}
+        for theme in card.THEMES:
+            f = card.compare_card(A, B, theme)
+            ET.fromstring(f)  # well-formed
+            self.assertIn('width="1200" height="630"', f)
+            self.assertNotIn("nan", f.lower())
+            self.assertNotIn("$", f)
+            for s in ("−50%", "−25%", "−63%", "400k → 300k", "135k → 50k"):
+                self.assertIn(s, f)
+
 
 if __name__ == "__main__":
     unittest.main()

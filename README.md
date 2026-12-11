@@ -56,7 +56,7 @@ Python 3.9+, standard library only, no network calls. Windows, macOS and Linux.
 
 | Piece | What it does | Why it matters |
 |---|---|---|
-| **`tokscope`** | Reads your local transcripts: spend by type and model, the fixed context per call, context size, session length, cold-cache rebuilds. Then it replays your own calls to show what each change would have saved. `compare DATE` measures before and after; `card` makes a shareable image with numbers only. | You can't cut what you don't measure. |
+| **`tokscope`** | Reads your local transcripts: spend by type and model, the fixed context per call, context size, session length, cold-cache rebuilds. Then it replays your own calls to show what each change would have saved. `compare DATE` measures before and after; `card` makes a shareable PNG: what each change would save, or with `--since DATE` your real before and after. | You can't cut what you don't measure. |
 | **`context_audit`** | Lists every skill, agent, command and plugin that is described in every request, with its size and how often you used it. Archives the unused ones; `restore` puts them back byte for byte. | The list grows quietly. Mine went from 39k to 141k tokens per call in seven months. |
 | **`setup`** | Sets `autoCompactWindow` to 200k and installs the statusline. It refuses to run before the diet. | Above a fat baseline, a compact window compacts again and again and saves nothing. |
 | **statusline** | `Opus 5.5 · 141k/200k ▰▰▰▰▰▰▰▱▱▱ 71% · cache 59m` and a warning before the cache goes cold. | 14% of my spend went on rebuilding a cache that had expired during a break. |
@@ -65,7 +65,7 @@ Python 3.9+, standard library only, no network calls. Windows, macOS and Linux.
 | **`lean` skill** | Seven working habits in under 30 lines: batch repeated actions, search before reading, delegate bulk reading, compact before a break. | The habits that keep the context small. |
 | **`omega` skill, `omega.py init`** | The work method: plan, brief, delegate, check, review, and a wrap-up at session end that updates the docs and proposes skill edits for your approval. `init` adds the rules to a project's `CLAUDE.md` and creates `docs/progress.md`, `decisions.md` and `known-issues.md`. | Bulk work on a model that costs up to 40x less per token, and nothing is accepted until its check passes. |
 | **`worker-read`, `worker-write`, `reviewer`** | Haiku agents with an explicit `tools:` list: one reads and answers in `path:line` facts, one makes a code change and runs its check, one reviews a diff against its brief. | Measured on my machine: an agent without `tools:` starts at 108k tokens, one with it at 17k. |
-| **`repeats.py`** | Finds runs of browser, desktop and game-engine calls and tool sequences that repeat across sessions, with their cost. Shows tool names and command words only, unless you pass `--show`. | Tells you which work to turn into a script. |
+| **`repeats.py`** | Finds runs of browser, desktop and game-engine calls and tool sequences that repeat across sessions, with their cost. Shows tool names and command words only, unless you pass `--show`. `--draft N` turns a repeated sequence into a starting script. | Tells you which work to turn into a script. |
 | **script hooks** | One names a saved script when your prompt matches its `SCRIPTS.md` line. The other nudges after four browser, desktop or Roblox calls in a row. | A script turns a 10-call flow into one call, every time after the first. |
 | **`shots.py`** | Screenshots of a page at 375, 1024 and 1440 px in one call. | The kit's first saved script, for the UI check. |
 | **`bench/`** | Three fixed tasks, run before and after, with a pass rate and tokens per task. | Prove it on your own machine instead of trusting mine. |
@@ -88,13 +88,15 @@ have cost $2,465. That's 4x, not 40x, because most of my workers started above 1
 
 The diet is a one-off. What keeps saving is not doing the same work twice:
 
-1. **Find what repeats.** `python scripts/repeats.py` mines your transcripts for runs of browser, desktop and game-engine calls, and for tool sequences that come back across sessions, with what they cost. In my last 30 days: 769 runs of four or more such calls in a row, 8,973 calls, $556, 11% of the spend. The most expensive repeated sequence was a Roblox Studio check loop (run code, take a screenshot, run code) in 6 sessions.
+1. **Find what repeats.** `python scripts/repeats.py` mines your transcripts for runs of browser, desktop and game-engine calls, and for tool sequences that come back across sessions, with what they cost. In my last 30 days: 769 runs of four or more such calls in a row, 8,973 calls, $556, 11% of the spend. The most expensive repeated sequence was a Roblox Studio check loop (run code, take a screenshot, run code) in 6 sessions. `--draft N` turns sequence N into a starting point: shell commands become a runnable draft script; browser, desktop and Studio calls get advice on merging them, with the calls themselves.
 2. **Turn it into a script.** A mechanical task of four or more steps that could come back becomes a script that takes arguments and prints a short summary. It gets one line in `SCRIPTS.md`, with `Run:` and `Keys:` in the words you would use, in any language. The `lean` skill says when; the wrap-up asks at the end of every session.
 3. **Recall it for free.** A hook matches each prompt against the `SCRIPTS.md` indexes (the project's and `~/.claude/context-diet/scripts/`) and names a script that fits. No match, no tokens.
 4. **Catch it live.** On the 4th browser, desktop or Roblox call in a row, a hook tells Claude to batch the rest or script them.
 5. **Check it worked:** `tokscope compare DATE`.
 
 The first script ships with the kit. `python scripts/shots.py URL` takes screenshots at 375, 1024 and 1440 px in one call: the UI check that used to take six to nine browser calls. Widths under 500 px go through an iframe of exactly that width, because headless Chrome won't lay a page out narrower.
+
+For Roblox Studio, `scripts/roblox/studio_state.luau` does the same for my most expensive loop: run code, take a screenshot, run code, 340 times in 30 days. One `execute_luau` call returns the player, the camera, the UI problems it can find from the layout (text that doesn't fit, buttons under 44 px, things off screen) and the last errors and warnings. Take a screenshot only when that report can't answer.
 
 ## The numbers (one developer, n = 1)
 
@@ -151,7 +153,8 @@ python scripts/tokscope.py compare 2026-12-11 --days 14    # 14 days before vs. 
 python bench/run.py run --label before                     # 3 tasks x 5 runs; spends real tokens
 python bench/run.py run --label after                      # after the change
 python bench/run.py compare before after
-python scripts/tokscope.py card --out my-diet.svg          # shareable card, percentages only
+python scripts/tokscope.py card --out my-diet.png          # shareable PNG: what each change would save
+python scripts/tokscope.py card --since 2026-12-11 --out after.png   # your real before and after
 ```
 
 `compare` reports spend per prompt, so it doesn't matter how much you worked in each window.
@@ -161,7 +164,7 @@ python scripts/tokscope.py card --out my-diet.svg          # shareable card, per
 ## Safe by design
 
 - **Nothing is deleted.** Items move to `~/.claude/.context-diet-archive/<time>/` with a manifest after every step. `restore` checks hashes and never overwrites a file you changed later.
-- **Nothing leaves your machine.** All reading is local. Output is totals only. Project names are hashed unless you pass `--names`, and the card shows percentages only.
+- **Nothing leaves your machine.** All reading is local. Output is totals only. Project names are hashed unless you pass `--names`, and the card has no dollar amounts and no project names.
 - **Hooks can't break a session.** They always exit 0, time out after 10 s and read at most the last 16 MB of a transcript.
 - **Respects `CLAUDE_CONFIG_DIR`.**
 
