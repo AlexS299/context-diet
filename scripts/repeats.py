@@ -192,9 +192,11 @@ DRAFT = '''#!/usr/bin/env python3
 Drafted by repeats.py from a sequence repeated in __SESSIONS__ sessions. Review it and rename it
 before use: it runs the exact commands of one past session.
 """
+import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 COMMANDS = [
 __COMMANDS__]
@@ -202,10 +204,22 @@ LIMIT = 30  # output lines in total; each command shows at most TAIL of its last
 TAIL = 8
 
 
+def find_bash():
+    """bash on PATH, but not the Windows WSL launcher in System32, which fails without a Linux install."""
+    found = shutil.which("bash")
+    if found and os.name == "nt" and "system32" in found.lower():
+        found, git = None, shutil.which("git")
+        for root in list(Path(git).resolve().parents)[1:3] if git else []:  # Git for Windows: <root>/bin/bash.exe
+            if (root / "bin" / "bash.exe").is_file():
+                return str(root / "bin" / "bash.exe")
+    return found
+
+
 def run(shell, command):
     if shell == "Bash":
-        if shutil.which("bash"):
-            argv, use_shell = ["bash", "-c", command], False
+        bash = find_bash()
+        if bash:
+            argv, use_shell = [bash, "-c", command], False
         else:
             argv, use_shell = command, True
     else:
