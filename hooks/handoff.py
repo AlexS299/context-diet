@@ -4,6 +4,8 @@
   PreCompact, SessionEnd           write <config>/context-diet/handoff/<slug>.<session>.md from the transcript tail
   SessionStart (compact, resume)   print that session's note as additionalContext if it is under 24 h old
   SessionStart (startup, clear)    print docs/progress.md's Next + last 2 log lines, if the project has one
+  PreCompact, SessionEnd           also store SessionStart texts; a new 1000+ token one goes to notice.txt
+  SessionStart (any)               print up to 3 notice.txt lines once; (startup) ask once about auto-update
 
 No LLM calls. Exits 0 and prints nothing except that one SessionStart JSON object. Stdlib only, Python 3.9+.
 Respects CLAUDE_CONFIG_DIR.
@@ -13,11 +15,17 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN / "scripts"))
+from context_audit import injected  # noqa: E402  the one rule for which hook text reaches the model
+
 TAIL_BYTES = 16 * 1024 * 1024  # shortcut: only the last 16 MB of a transcript is read, older work is missed; raise it if long sessions lose notes
 FRESH_SECONDS = 24 * 3600
 KEEP_SECONDS = 7 * 86400  # older notes are deleted when a new one is written
 CTX_LIMIT = 1500
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+NEW_TOKENS = 1000  # a SessionStart text this big that the store has not seen gets a notice
+AUDIT = (PLUGIN / "scripts" / "context_audit.py").as_posix()
 
 
 def cfg_dir():
@@ -148,17 +156,20 @@ def render(sid, cwd, got, now):
     return "\n".join(out) + "\n"
 
 
-def write_handoff(data):
+def transcript_lines(data):
+    tp = data.get("transcript_path")
+    if isinstance(tp, str) and os.path.isfile(tp):
+        try:
+            return read_tail(tp)
+        except OSError:
+            pass
+    return []
+
+
+def write_handoff(data, lines):
     cwd = data.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         return
-    tp = data.get("transcript_path")
-    lines = []
-    if isinstance(tp, str) and os.path.isfile(tp):
-        try:
-            lines = read_tail(tp)
-        except OSError:
-            pass
     text = render(str(data.get("session_id") or ""), cwd, scan(lines), datetime.now())
     path = handoff_path(cwd, data.get("session_id"))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -171,6 +182,49 @@ def write_handoff(data):
                 old.unlink()
         except OSError:
             pass
+
+
+def start_texts(lines):
+    """This session's SessionStart texts that reached the model: key (first 50 chars, spaces collapsed) -> tokens (chars / 4).
+    shortcut: only the TAIL_BYTES tail is scanned, so a SessionStart line older than that is not seen; raise TAIL_BYTES if notices go missing"""
+    out = {}
+    for raw in lines:
+        if '"attachment"' not in raw or '"hook' not in raw:  # cheap skip before json.loads
+            continue
+        try:
+            o = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue
+        got = injected(o.get("attachment")) if isinstance(o, dict) else None
+        if got and got[0] == "SessionStart":
+            key = " ".join(got[1].split())[:50]
+            if not key.startswith("context-diet"):  # our own text is not new text
+                out[key] = max(out.get(key, 0), len(got[1]) // 4)
+    return out
+
+
+def new_start_text(lines):
+    """Notes each big SessionStart text the store has not seen in notice.txt, then saves every current key."""
+    if not lines:  # no transcript: an empty store would make every text look new later
+        return
+    cur = start_texts(lines)
+    store = cfg_dir() / "context-diet" / "session-start-text.json"
+    try:
+        old = json.loads(store.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = None
+    if isinstance(old, dict):
+        new = [(k, n) for k, n in cur.items() if k not in old and n >= NEW_TOKENS]
+        if new:
+            with open(store.with_name("notice.txt"), "a", encoding="utf-8") as fh:
+                for key, n in new:
+                    fh.write(f'New text at every session start: "{key}..." ~{n} tokens. See: python {AUDIT} plan .\n')
+    else:  # first run, or a broken store: this session is the baseline, stay silent
+        old = {}
+    store.parent.mkdir(parents=True, exist_ok=True)
+    tmp = store.with_name(store.name + ".tmp")
+    tmp.write_text(json.dumps({**old, **cur}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, store)
 
 
 def parse_handoff(text):
@@ -225,22 +279,72 @@ def progress_excerpt(cwd):
     return "\n".join(lines)[:CTX_LIMIT]
 
 
-def session_start(data):
+def handoff_start(data):
     cwd = data.get("cwd")
     if not isinstance(cwd, str) or not cwd:
-        return
+        return None
     if data.get("source") in ("startup", "clear"):
-        text = progress_excerpt(cwd)
-        if text:
-            emit({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
-        return
+        return progress_excerpt(cwd)
     if data.get("source") not in ("compact", "resume"):
-        return
+        return None
     path = handoff_path(cwd, data.get("session_id"))
     if not path.is_file() or time.time() - path.stat().st_mtime > FRESH_SECONDS:
-        return
+        return None
     sec = parse_handoff(path.read_text(encoding="utf-8", errors="replace"))
-    emit({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": excerpt(path, sec)}})
+    return excerpt(path, sec)
+
+
+def read_json(path):
+    """A JSON file as a dict, {} when missing. A broken file raises; the caller then stays silent."""
+    return json.loads(path.read_text(encoding="utf-8", errors="replace") or "{}") if path.is_file() else {}
+
+
+def autoupdate_ask(cfg, data):
+    """Once per install: if context-diet has no auto-update, Claude asks the user whether to turn it on."""
+    marker = cfg / "context-diet" / "autoupdate-asked"
+    if data.get("source") != "startup" or marker.exists():
+        return None
+    entry = read_json(cfg / "plugins" / "known_marketplaces.json").get("context-diet")
+    src = entry.get("source") if isinstance(entry, dict) else None
+    auto = read_json(cfg / "settings.json").get("extraKnownMarketplaces", {}).get("context-diet", {}).get("autoUpdate")
+    text = None
+    if isinstance(src, dict) and src.get("source") != "directory" and entry.get("autoUpdate") is not True and auto is not True:
+        text = ("Auto-update for context-diet is off. In your first reply, after the user's request, ask once, in their language, "
+                "whether to turn it on. If yes, merge into " + str(cfg / "settings.json") + " (keep other keys): "
+                '"extraKnownMarketplaces": {"context-diet": {"source": ' + json.dumps(src, ensure_ascii=False)
+                + ', "autoUpdate": true}}. It applies next session (or /plugin > Marketplaces > context-diet > '
+                "Enable auto-update). If no, change nothing.")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()  # written even when no text: the question is asked once, or never for a local or auto-updated install
+    return text
+
+
+def notice_text(cfg):
+    """Up to 3 lines of notice.txt, once: the file is deleted after it is read."""
+    path = cfg / "context-diet" / "notice.txt"
+    if not path.is_file():
+        return None
+    got = [ln for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    path.unlink()
+    if not got:
+        return None
+    return "\n".join(["context-diet notice for the user (mention it once, briefly):"] + got[:3])
+
+
+def quiet(fn, *args):
+    """One SessionStart part: an error there costs only that part, never the others or the session."""
+    try:
+        return fn(*args)
+    except Exception:
+        return None
+
+
+def session_start(data):
+    cfg = cfg_dir()
+    parts = [quiet(handoff_start, data), quiet(autoupdate_ask, cfg, data), quiet(notice_text, cfg)]
+    text = "\n\n".join(p for p in parts if p)
+    if text:
+        emit({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
 
 
 def emit(obj):
@@ -253,7 +357,9 @@ def main():
     if not isinstance(data, dict):
         return
     if data.get("hook_event_name") in ("PreCompact", "SessionEnd"):
-        write_handoff(data)
+        lines = transcript_lines(data)
+        write_handoff(data, lines)
+        quiet(new_start_text, lines)
     elif data.get("hook_event_name") == "SessionStart":
         session_start(data)
 

@@ -6,8 +6,11 @@ Compare cost per successful task, not tokens: a tool can cut tokens and still ra
 Tasks (tasks.json): fix-bug, add-feature, explain on `calc.py`, and find-in-log: `setup` writes `app.log` (3000 lines, one request failed with E42), and the answer must be that request id.
 - `setup` (optional) runs in the fresh copy before claude. Non-zero exit: the run is recorded as failed ("setup failed") and claude is not called.
 - `{bench}` in `setup` and `check` is this folder, so a task can run scripts that are not copied into the work dir.
+- `fixture` (optional, default `fixture`): the folder under `bench/` that is copied into the work dir. A missing folder fails the run before claude is called.
 
-Each run spends real tokens: 4 tasks x 5 runs = 20 sessions per label or arm (`--n`, `--tasks`, `--model` change that). Every session starts in a fresh copy of `bench/fixture`; the check decides pass or fail. Records append to `bench/results/NAME.jsonl` (gitignored).
+Shop tasks (shop-bug, shop-feature, shop-rename, shop-question, shop-validate, shop-speed) use `"fixture": "shop"`: `bench/shop` is a multi-file stdlib package (catalog, pricing, customers, orders, reports) with visible unittest tests that pass as they are. Each task's problem comes from its `setup` (`bench/shop_tasks/`, run in the copy), so no task's problem leaks into another. The hidden check is in `bench/shop_checks/` and runs from the work dir (it is never copied). `bench/shop_solutions/` holds a reference fix per task. `tests/test_bench.py` checks every shop task: the check fails on the planted copy and passes after the reference.
+
+Each run spends real tokens: 10 tasks x 5 runs = 50 sessions per label or arm (`--n`, `--tasks`, `--model` change that). Every session starts in a fresh copy of the task's fixture; the check decides pass or fail. Records append to `bench/results/NAME.jsonl` (gitignored).
 
 ## One config (--label)
     python bench/run.py run --label before

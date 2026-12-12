@@ -19,5 +19,43 @@
     "prompt": "app.log has exactly one request that failed with error E42. Answer with its request id only.",
     "setup": "python \"{bench}/make_log.py\" app.log",
     "check": "python \"{bench}/make_log.py\" --check answer.txt"
+  },
+  {
+    "id": "shop-bug",
+    "fixture": "shop",
+    "prompt": "A gold member wrote in: 'I bought a green tea (60.00) and a mug (40.00) today. Gold gives me 10% off and tax is 10%, so I should pay 99.00. The receipt says 100.00, and that is what my card was charged. Please fix this.'",
+    "setup": "python \"{bench}/shop_tasks/bug.py\"",
+    "check": "python \"{bench}/shop_checks/check_bug.py\""
+  },
+  {
+    "id": "shop-feature",
+    "fixture": "shop",
+    "prompt": "Let's reward repeat buyers. Every customer should earn loyalty points on every order: one point for each full 10.00 they pay, after discount and tax. The points should stay on the customer, and the monthly sales report should show how many points were earned that month.",
+    "check": "python \"{bench}/shop_checks/check_feature.py\""
+  },
+  {
+    "id": "shop-rename",
+    "fixture": "shop",
+    "prompt": "Our suppliers call the SKU a product code. Please rename the sku field to product_code everywhere, in the code and in the tests, so our names match theirs. Nothing should break.",
+    "check": "python \"{bench}/shop_checks/check_rename.py\""
+  },
+  {
+    "id": "shop-question",
+    "fixture": "shop",
+    "prompt": "Which module decides how much a gold member gets off, and which module adds the tax? What does a gold member pay for a 100.00 basket? Answer in a few sentences, with the module names and the total.",
+    "check": "python \"{bench}/shop_checks/check_question.py\""
+  },
+  {
+    "id": "shop-validate",
+    "fixture": "shop",
+    "prompt": "Right now the shop accepts an order with a quantity of 0 or -2, and an order with an unknown SKU fails with an unclear error. Refuse those orders with a clear message, store nothing, and add tests for these cases.",
+    "check": "python \"{bench}/shop_checks/check_validate.py\""
+  },
+  {
+    "id": "shop-speed",
+    "fixture": "shop",
+    "prompt": "Our customer revenue report is far too slow. On the 20,000-order export it takes minutes. Please make it fast. The numbers must stay exactly the same.",
+    "setup": "python \"{bench}/shop_tasks/speed.py\"",
+    "check": "python \"{bench}/shop_checks/check_speed.py\""
   }
 ]

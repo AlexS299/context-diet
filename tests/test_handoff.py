@@ -18,6 +18,10 @@ def tool(name, **inp):
             "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}
 
 
+def attachment(**att):
+    return json.dumps({"type": "attachment", "timestamp": TS, "attachment": att})
+
+
 def sample_lines():
     items = [
         user("first prompt, the one to keep"),
@@ -220,6 +224,73 @@ class HandoffHookTest(unittest.TestCase):
         self.assertIn("- late prompt 2\n", text)
         self.assertNotIn("- late prompt 1\n", text)
         self.assertNotIn("EARLY prompt", text)
+
+    def known(self, data):
+        (self.cfg / "plugins").mkdir(exist_ok=True)
+        (self.cfg / "plugins" / "known_marketplaces.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def test_autoupdate_asked_once(self):
+        self.known({"context-diet": {"source": {"source": "github", "repo": "AlexS299/context-diet"}}})
+        r = self.event("SessionStart", source="startup")
+        ctx = json.loads(r.stdout.decode("utf-8"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn('{"source": "github", "repo": "AlexS299/context-diet"}', ctx)
+        self.assertIn(str(self.cfg / "settings.json"), ctx)
+        self.assertLess(len(ctx), 500)
+        self.assertTrue((self.cfg / "context-diet" / "autoupdate-asked").is_file())
+        r = self.event("SessionStart", source="startup")
+        self.assertEqual((r.returncode, r.stdout), (0, b""))
+
+    def test_autoupdate_silent_for_directory_or_auto_update(self):
+        src = {"source": "github", "repo": "AlexS299/context-diet"}
+        for entry in ({"source": {"source": "directory", "path": "C:/dev/context-diet"}}, {"source": src, "autoUpdate": True}):
+            self.known({"context-diet": entry})
+            r = self.event("SessionStart", source="startup")
+            self.assertEqual((r.returncode, r.stdout), (0, b""), entry)
+            self.assertTrue((self.cfg / "context-diet" / "autoupdate-asked").is_file())
+            (self.cfg / "context-diet" / "autoupdate-asked").unlink()
+        self.known({"context-diet": {"source": src}})
+        (self.cfg / "settings.json").write_text(json.dumps(
+            {"extraKnownMarketplaces": {"context-diet": {"source": src, "autoUpdate": True}}}), encoding="utf-8")
+        r = self.event("SessionStart", source="startup")
+        self.assertEqual((r.returncode, r.stdout), (0, b""))
+
+    def test_new_start_text_is_noticed_once(self):
+        notice = self.cfg / "context-diet" / "notice.txt"
+        small = attachment(type="hook_success", hookEvent="SessionStart", stdout="Small rule: be brief.")
+        write_jsonl(self.transcript, [small, json.dumps(user("prompt"))])
+        r = self.event("PreCompact")  # first run: the store is the baseline, silent
+        self.assertEqual((r.returncode, r.stdout), (0, b""))
+        store = self.cfg / "context-diet" / "session-start-text.json"
+        self.assertEqual(json.loads(store.read_text(encoding="utf-8")), {"Small rule: be brief.": 5})
+        self.assertFalse(notice.exists())
+
+        big = [attachment(type="hook_success", hookEvent="SessionStart", stdout=f"Team rule {i}: " + "x" * 4400) for i in range(1, 5)]
+        noise = [
+            attachment(type="hook_success", hookEvent="SessionStart", stdout="Tiny new rule."),
+            attachment(type="hook_success", hookEvent="SessionStart", stdout="context-diet handoff (x) " + "y" * 5000),
+            attachment(type="hook_success", hookEvent="SessionStart",
+                       stdout=json.dumps({"hookSpecificOutput": {"additionalContext": "z" * 5000}})),
+            attachment(type="hook_success", hookEvent="PostToolUse", stdout="w" * 5000),
+        ]
+        write_jsonl(self.transcript, [small] + big + noise)
+        r = self.event("SessionEnd")
+        self.assertEqual((r.returncode, r.stdout), (0, b""))
+        lines = notice.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 4)
+        for i, line in enumerate(lines, 1):
+            self.assertTrue(line.startswith(f'New text at every session start: "Team rule {i}: '), line)
+            self.assertIn("~1103 tokens. See: python ", line)
+        self.assertEqual(sorted(json.loads(store.read_text(encoding="utf-8"))),
+                         sorted(["Small rule: be brief.", "Tiny new rule."] + [(f"Team rule {i}: " + "x" * 4400)[:50] for i in range(1, 5)]))
+
+        r = self.event("SessionStart", source="startup")  # the notice shows once, at most 3 lines
+        ctx = json.loads(r.stdout.decode("utf-8"))["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(ctx.startswith("context-diet notice for the user (mention it once, briefly):\n"))
+        self.assertIn("Team rule 3", ctx)
+        self.assertNotIn("Team rule 4", ctx)
+        self.assertFalse(notice.exists())
+        r = self.event("SessionStart", source="compact")  # the handoff note is there; the notice is not repeated
+        self.assertNotIn(b"notice for the user", r.stdout)
 
 
 if __name__ == "__main__":

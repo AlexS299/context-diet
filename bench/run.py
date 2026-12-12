@@ -3,7 +3,8 @@
 
   run      --label NAME [--n 5] [--tasks fix-bug,explain] [--model M]
   run      --arms FILE [--seed S] [--n 5] [--tasks ...] [--model M]
-           each task x n: a fresh copy of bench/fixture in a temp dir (after the task's setup, if any), one
+           each task x n: a fresh copy of the task's fixture (bench/fixture, or the bench/ folder named by its
+           "fixture" key) in a temp dir (after the task's setup, if any), one
            `claude -p` session, then the task's check. One JSON line per run is appended to bench/results/NAME.jsonl.
            NAME is the label, or each arm of FILE; with arms, the arms run in a random order in each slot.
   compare  A B [--boot 10000] [--seed 0]
@@ -54,11 +55,14 @@ def subst(text):
 
 
 def run_one(task, n, model, cmd, arm):
-    """One session in a fresh copy of the fixture, then the check. arm = {"args": [...], "env": {...}}.
+    """One session in a fresh copy of the task's fixture, then the check. arm = {"args": [...], "env": {...}}.
     Returns (record, note)."""
     rec = dict(task=task["id"], run=n, ok=False, **{f: None for f in FIELDS})
+    fixture = task.get("fixture", "fixture")
+    if not re.fullmatch(r"[\w-]+", fixture) or not (BENCH / fixture).is_dir():
+        return rec, f"no fixture folder {fixture!r} in bench/"
     with tempfile.TemporaryDirectory() as td:
-        shutil.copytree(FIXTURE, td, dirs_exist_ok=True)
+        shutil.copytree(BENCH / fixture, td, dirs_exist_ok=True)
         if task.get("setup"):
             try:
                 s = subprocess.run(subst(task["setup"]), shell=True, cwd=td, capture_output=True, timeout=TIMEOUT)

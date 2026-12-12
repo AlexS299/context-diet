@@ -132,6 +132,29 @@ def usage(cfg, days):
     return used
 
 
+def injected(att):
+    """(hook event, text) when a transcript attachment's hook output reaches the model, else None.
+    The one rule for the report and for handoff's new-text check."""
+    if not isinstance(att, dict):
+        return None
+    kind, event = att.get("type"), str(att.get("hookEvent") or "").split(":")[0]
+    if not (kind == "hook_additional_context" or (kind == "hook_success" and event in ("SessionStart", "UserPromptSubmit"))):
+        return None  # PreToolUse/PostToolUse/Stop output never reaches the model
+    c = att.get("content") or att.get("stdout")
+    if isinstance(c, list):
+        c = "\n".join(s for s in c if isinstance(s, str))
+    text = c if isinstance(c, str) else ""
+    if not text.strip():
+        return None
+    if kind == "hook_success" and text.lstrip().startswith("{"):
+        try:
+            if isinstance(json.loads(text), dict):
+                return None  # JSON output: its additionalContext arrives as its own attachment
+        except (ValueError, RecursionError):
+            pass
+    return event, text
+
+
 def hook_text(cfg, days):
     """Hook output that goes into context (report only), grouped by event + first 50 chars."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
@@ -150,28 +173,25 @@ def hook_text(cfg, days):
                     continue
                 if (o.get("timestamp") or "") < since:
                     continue
-                att = o.get("attachment") or {}
-                kind, event = att.get("type"), (att.get("hookEvent") or "").split(":")[0]
-                if not (kind == "hook_additional_context" or (kind == "hook_success" and event in ("SessionStart", "UserPromptSubmit"))):
-                    continue  # PreToolUse/PostToolUse/Stop output never reaches the model
-                c = att.get("content") or att.get("stdout")
-                if isinstance(c, list):
-                    c = "\n".join(s for s in c if isinstance(s, str))
-                text = c if isinstance(c, str) else ""
-                if not text.strip():
+                got = injected(o.get("attachment"))
+                if not got:
                     continue
-                if kind == "hook_success" and text.lstrip().startswith("{"):
-                    try:
-                        if isinstance(json.loads(text), dict):
-                            continue  # JSON output: its additionalContext arrives as its own attachment
-                    except ValueError:
-                        pass
+                event, text = got
                 sample = " ".join(text.split())[:50]
-                g = groups.setdefault((event, sample), dict(event=event, sample=sample, injections=0, chars=0, sessions=set()))
+                g = groups.setdefault((event, sample), dict(event=event, sample=sample, injections=0, chars=0, sessions=set(), text=text))
                 g["injections"] += 1
                 g["chars"] += len(text)
                 g["sessions"].add(fp)
     return sorted(groups.values(), key=lambda g: -g["chars"])
+
+
+def near_duplicates(rows, limit=0.5):
+    """Pairs of hook texts on the same event in the same sessions that share most of their words (Jaccard of 4+ letter
+    words): one text paid twice. Catches copies, not two different texts with the same advice."""
+    words = [set(re.findall(r"[a-z]{4,}", r["text"].lower())) for r in rows]
+    return [(x, y) for i, x in enumerate(rows) for j, y in enumerate(rows) if i < j
+            and x["event"] == y["event"] and x["sessions"] & y["sessions"] and words[i] and words[j]
+            and len(words[i] & words[j]) / len(words[i] | words[j]) >= limit]
 
 
 def referenced_text(cfg, extra):
@@ -241,6 +261,8 @@ def cmd_plan(a):
     if files:
         print(f"  SessionStart hooks: ~{int(sum(h['chars'] for h in ss) / len(files) / CHARS_PER_TOKEN)} tokens"
               f" per session on average ({len(files)} sessions; again after each compact or resume)")
+    for x, y in near_duplicates(hooks[:10]):
+        print(f"  Near-duplicate text, paid twice: \"{x['sample'][:40]}\" ~ \"{y['sample'][:40]}\"")
     plan = dict(created=datetime.now().isoformat(timespec="seconds"), days=a.days, config=str(cfg),
                 items=[dict(kind=r["kind"], name=r["name"], path=r["path"], tokens=r["tokens"]) for r in rows if r["verdict"] == "archive"],
                 plugins=[p["name"] for p in plugins if p["verdict"] == "archive"],

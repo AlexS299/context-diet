@@ -1,6 +1,6 @@
 {
   "name": "context-diet",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Measure where your Claude Code tokens go, cut what loads on every call, keep long sessions cheap, work the Omega way (the main model plans and checks, cheap Haiku workers do the bulk), and turn repeated work into saved scripts.",
   "author": {
     "name": "AlexS299"

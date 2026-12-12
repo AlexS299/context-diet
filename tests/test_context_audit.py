@@ -162,9 +162,17 @@ class AuditTest(unittest.TestCase):
         self.assertIn("Rule one: plain words. Rule two: no emojis.", out)
         self.assertIn("SessionStart hooks: ~", out)
         self.assertIn("(2 sessions;", out)
+        self.assertNotIn("Near-duplicate", out)
         hooks = json.loads(self.plan.read_text(encoding="utf-8"))["hooks"]
         self.assertEqual([(h["event"], h["injections"], h["sessions"]) for h in hooks],
                          [("SessionStart", 2, 2), ("UserPromptSubmit", 1, 1)])
+
+    def test_near_duplicates(self):
+        r = lambda text, sample, event="SessionStart", sessions=("s1",): dict(text=text, sample=sample, event=event, sessions=set(sessions))
+        copy = "Always invoke the matching skill before answering any request"
+        rows = [r(copy, "a"), r("Note: " + copy.lower() + ".", "b"), r("Write the least code that fully works", "c"),
+                r(copy, "d", event="SubagentStart"), r(copy, "e", sessions=("s9",))]
+        self.assertEqual([(x["sample"], y["sample"]) for x, y in ca.near_duplicates(rows)], [("a", "b")])
 
 
 if __name__ == "__main__":

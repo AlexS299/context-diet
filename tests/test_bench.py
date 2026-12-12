@@ -1,6 +1,7 @@
 """bench/run.py with a fake claude (never the real one): a passing run is recorded with the right ite,
 garbage output is recorded as a failed run, compare shows both labels and the change, and the fixture bug is real.
-Also: arms (paired, randomized, argv and env per arm), CPS with its bootstrap, setup, find-in-log and make_log."""
+Also: arms (paired, randomized, argv and env per arm), CPS with its bootstrap, setup, find-in-log and make_log,
+the per-task fixture key, and each shop task: its check fails on the planted base and passes after the reference."""
 import json, os, shlex, shutil, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -86,11 +87,71 @@ class BenchTest(unittest.TestCase):
         path.write_text(json.dumps(arms), encoding="utf-8")
         return str(path)
 
-    def test_tasks_file_has_four_tasks(self):
+    def test_tasks_file_has_original_four_and_six_shop_tasks(self):
         tasks = json.loads((bench.BENCH / "tasks.json").read_text(encoding="utf-8"))
-        self.assertEqual([t["id"] for t in tasks], ["fix-bug", "add-feature", "explain", "find-in-log"])
+        self.assertEqual([t["id"] for t in tasks], ["fix-bug", "add-feature", "explain", "find-in-log",
+                                                    "shop-bug", "shop-feature", "shop-rename", "shop-question",
+                                                    "shop-validate", "shop-speed"])
         for t in tasks:
             self.assertTrue(t["prompt"] and t["check"])
+        self.assertEqual({t.get("fixture", "fixture") for t in tasks[:4]}, {"fixture"})
+        self.assertEqual({t.get("fixture") for t in tasks[4:]}, {"shop"})
+
+    def test_task_fixture_key_copies_that_folder(self):
+        check = "python -c \"import os, sys; sys.exit(0 if os.path.isdir('shop') and not os.path.exists('calc.py') else 1)\""
+        tasks = self.tmp / "fixture-tasks.json"
+        tasks.write_text(json.dumps([{"id": "shop-copy", "fixture": "shop", "prompt": "hello", "check": check},
+                                     {"id": "no-folder", "fixture": "nope", "prompt": "hello", "check": "python -c pass"}]),
+                         encoding="utf-8")
+        with mock.patch.object(bench, "TASKS_FILE", tasks):
+            out = self.run_bench("run", "--label", "t-fixture", "--n", "1")
+        ok, missing = self.records("t-fixture")
+        self.assertTrue(ok["ok"])  # the work dir had shop/ and no calc.py
+        self.assertFalse(missing["ok"])
+        self.assertIn("no fixture folder 'nope'", out)
+        self.assertEqual(len(self.calls()), 1)  # the missing fixture never reached claude
+
+    def shell(self, cmd, cwd):
+        """A task's setup or check, run as run.py runs it: shell, in the work dir, {bench} substituted."""
+        return subprocess.run(bench.subst(cmd), shell=True, cwd=cwd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
+
+    def test_shop_fixture_tests_pass_on_base(self):
+        work = self.tmp / "shop-base"
+        shutil.copytree(bench.BENCH / "shop", work)
+        p = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"], cwd=work,
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_shop_tasks_fail_planted_then_pass_with_reference(self):
+        tasks = {t["id"]: t for t in json.loads((bench.BENCH / "tasks.json").read_text(encoding="utf-8"))
+                 if t["id"].startswith("shop-")}
+        refs = {"shop-bug": "bug", "shop-feature": "feature", "shop-rename": "rename",
+                "shop-question": "question", "shop-validate": "validate", "shop-speed": "speed"}
+        self.assertEqual(set(tasks), set(refs))
+        for tid, ref in refs.items():
+            with self.subTest(task=tid):
+                work = self.tmp / tid
+                shutil.copytree(bench.BENCH / "shop", work)
+                t = tasks[tid]
+                if t.get("setup"):
+                    s = self.shell(t["setup"], work)
+                    self.assertEqual(s.returncode, 0, s.stderr)
+                before = self.shell(t["check"], work)
+                self.assertNotEqual(before.returncode, 0, f"{tid}: check passes before the fix")
+                fix = self.shell(f'python "{{bench}}/shop_solutions/{ref}.py"', work)
+                self.assertEqual(fix.returncode, 0, fix.stderr)
+                after = self.shell(t["check"], work)
+                self.assertEqual(after.returncode, 0, f"{tid}: check fails after the reference: {after.stdout}")
+                if tid == "shop-question":  # a pasted file is not an answer
+                    (work / "answer.txt").write_text((work / "shop" / "pricing.py").read_text(encoding="utf-8"),
+                                                     encoding="utf-8")
+                    self.assertNotEqual(self.shell(t["check"], work).returncode, 0)
+                tests = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
+                                       cwd=work, capture_output=True, text=True)
+                self.assertEqual(tests.returncode, 0, tests.stderr)
+                print(f"{tid:14} before: FAIL ({before.stdout.strip() or before.stderr.strip()[-80:]})"
+                      f"  after reference: PASS ({after.stdout.strip()})", flush=True)
 
     def test_pass_recorded_with_ite(self):
         out = self.run_bench("run", "--label", "t-pass", "--tasks", "fix-bug", "--n", "1", "--model", "m-test")
