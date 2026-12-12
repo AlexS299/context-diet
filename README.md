@@ -49,6 +49,7 @@ Then, inside Claude Code, add the skills, the hooks and the cheap workers:
 ```
 
 Start a new session afterwards: Claude Code reads these lists only when a session starts.
+Updates don't arrive on their own: Claude Code auto-updates only Anthropic's official marketplaces. Turn it on once in `/plugin` → Marketplaces → context-diet → Enable auto-update, or update by hand with `/plugin marketplace update context-diet`. The scripts in your clone update with `git pull`.
 Undo anything with `python scripts/context_audit.py restore`, or bring back one item with `restore --only <name>`.
 Python 3.9+, standard library only, no network calls. Windows, macOS and Linux.
 
@@ -57,7 +58,7 @@ Python 3.9+, standard library only, no network calls. Windows, macOS and Linux.
 | Piece | What it does | Why it matters |
 |---|---|---|
 | **`tokscope`** | Reads your local transcripts: spend by type and model, the fixed context per call, context size, session length, cold-cache rebuilds. Then it replays your own calls to show what each change would have saved. `compare DATE` measures before and after; `card` makes a shareable PNG: what each change would save, or with `--since DATE` your real before and after. | You can't cut what you don't measure. |
-| **`context_audit`** | Lists every skill, agent, command and plugin that is described in every request, with its size and how often you used it. Archives the unused ones; `restore` puts them back byte for byte. | The list grows quietly. Mine went from 39k to 141k tokens per call in seven months. |
+| **`context_audit`** | Lists every skill, agent, command and plugin that is described in every request, with its size and how often you used it. Archives the unused ones; `restore` puts them back byte for byte. Also reports the text each hook adds to your sessions (report only). | The list grows quietly. Mine went from 39k to 141k tokens per call in seven months. |
 | **`setup`** | Sets `autoCompactWindow` to 200k and installs the statusline. It refuses to run before the diet. | Above a fat baseline, a compact window compacts again and again and saves nothing. |
 | **statusline** | `Opus 5.5 · 141k/200k ▰▰▰▰▰▰▰▱▱▱ 71% · cache 59m` and a warning before the cache goes cold. After the diet it adds `diet −38%/prompt`, measured on your own transcripts once there are 50 prompts and 3 days to measure. | 14% of my spend went on rebuilding a cache that had expired during a break. |
 | **handoff hook** | Before a compaction and at session end it writes a note: recent prompts, files changed, open tasks. After a compaction it puts a short excerpt back. At the start of a session it shows the project's `docs/progress.md` Next and last two log lines (about 400 tokens). No LLM calls. | A compaction drops detail, and a new session shouldn't start from zero. |

@@ -132,6 +132,48 @@ def usage(cfg, days):
     return used
 
 
+def hook_text(cfg, days):
+    """Hook output that goes into context (report only), grouped by event + first 50 chars."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    cutoff = time.time() - days * 86400
+    groups = {}
+    for fp in glob.glob(str(cfg / "projects" / "**" / "*.jsonl"), recursive=True):
+        if os.path.getmtime(fp) < cutoff:
+            continue
+        with open(fp, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"attachment"' not in line or '"hook' not in line:
+                    continue
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                if (o.get("timestamp") or "") < since:
+                    continue
+                att = o.get("attachment") or {}
+                kind, event = att.get("type"), (att.get("hookEvent") or "").split(":")[0]
+                if not (kind == "hook_additional_context" or (kind == "hook_success" and event in ("SessionStart", "UserPromptSubmit"))):
+                    continue  # PreToolUse/PostToolUse/Stop output never reaches the model
+                c = att.get("content") or att.get("stdout")
+                if isinstance(c, list):
+                    c = "\n".join(s for s in c if isinstance(s, str))
+                text = c if isinstance(c, str) else ""
+                if not text.strip():
+                    continue
+                if kind == "hook_success" and text.lstrip().startswith("{"):
+                    try:
+                        if isinstance(json.loads(text), dict):
+                            continue  # JSON output: its additionalContext arrives as its own attachment
+                    except ValueError:
+                        pass
+                sample = " ".join(text.split())[:50]
+                g = groups.setdefault((event, sample), dict(event=event, sample=sample, injections=0, chars=0, sessions=set()))
+                g["injections"] += 1
+                g["chars"] += len(text)
+                g["sessions"].add(fp)
+    return sorted(groups.values(), key=lambda g: -g["chars"])
+
+
 def referenced_text(cfg, extra):
     paths = [cfg / "CLAUDE.md", Path.home() / "CLAUDE.md", Path.cwd() / "CLAUDE.md", *map(Path, extra)]
     paths += [Path(p) for p in glob.glob(str(cfg / "projects" / "*" / "memory" / "*.md"))]
@@ -188,9 +230,22 @@ def cmd_plan(a):
     print(f"  TOTAL saves ~{sum(tot[(k, 'cut')] for k in ('skill', 'command', 'agent', 'plugin'))} tokens per request")
     mcp = sorted((k[4:], v) for k, v in used.items() if k.startswith("mcp:"))
     print(f"\nMCP servers used in {a.days} days (report only): " + ", ".join(f"{k}:{v}" for k, v in mcp))
+    hooks = hook_text(cfg, a.days)
+    for h in hooks:
+        h["tokens_each"] = int(h["chars"] / h["injections"] / CHARS_PER_TOKEN) + 8  # est() on the average injection
+    print(f"\nHook text added to context in {a.days} days (report only):")
+    for h in hooks[:10]:
+        print(f"  {h['tokens_each']:6} tok  {h['injections']:4}x  {len(h['sessions']):3} sess  {h['event']:16} {h['sample']}")
+    ss = [h for h in hooks if h["event"] == "SessionStart"]
+    files = set().union(*(h["sessions"] for h in ss))
+    if files:
+        print(f"  SessionStart hooks: ~{int(sum(h['chars'] for h in ss) / len(files) / CHARS_PER_TOKEN)} tokens"
+              f" per session on average ({len(files)} sessions; again after each compact or resume)")
     plan = dict(created=datetime.now().isoformat(timespec="seconds"), days=a.days, config=str(cfg),
                 items=[dict(kind=r["kind"], name=r["name"], path=r["path"], tokens=r["tokens"]) for r in rows if r["verdict"] == "archive"],
-                plugins=[p["name"] for p in plugins if p["verdict"] == "archive"])
+                plugins=[p["name"] for p in plugins if p["verdict"] == "archive"],
+                hooks=[dict(event=h["event"], sample=h["sample"], injections=h["injections"], sessions=len(h["sessions"]),
+                            tokens_each=h["tokens_each"]) for h in hooks[:10]])
     Path(a.out).write_text(json.dumps(plan, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"\nplan: {a.out} ({len(plan['items'])} items, {len(plan['plugins'])} plugins). Edit it, then: apply {a.out}")
 

@@ -139,6 +139,33 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(s["theme"], "light")
         self.assertTrue(s["enabledPlugins"]["deadplug@mkt"])
 
+    def test_hook_text(self):
+        def att(**a):
+            return json.dumps({"type": "attachment", "timestamp": NOW, "attachment": a})
+        text = "Use the brief style. Keep it short."
+        (self.cfg / "projects" / "p" / "h.jsonl").write_text("\n".join([
+            att(type="hook_success", hookEvent="SessionStart", hookName="SessionStart:startup", stdout=text),
+            att(type="hook_additional_context", hookEvent="UserPromptSubmit", content=["Rule one: plain words.", "Rule two: no emojis."]),
+            att(type="hook_success", hookEvent="PostToolUse", stdout="lint ok"),  # not in context
+            att(type="hook_success", hookEvent="SessionStart", stdout="  "),  # empty
+            att(type="hook_success", hookEvent="SessionStart", stdout='{"hookSpecificOutput": {"additionalContext": "x"}}'),  # JSON: counted via its own attachment
+        ]), encoding="utf-8")
+        (self.cfg / "projects" / "q").mkdir()
+        (self.cfg / "projects" / "q" / "h2.jsonl").write_text(
+            att(type="hook_success", hookEvent="SessionStart", stdout=text), encoding="utf-8")
+        rows = ca.hook_text(self.cfg, 7)
+        self.assertEqual([(r["event"], r["injections"], len(r["sessions"])) for r in rows],
+                         [("SessionStart", 2, 2), ("UserPromptSubmit", 1, 1)])
+        self.assertEqual(rows[1]["sample"], "Rule one: plain words. Rule two: no emojis.")
+        out = self.run_cmd("plan", "--days", "7", "--out", str(self.plan))
+        self.assertIn("Hook text added to context in 7 days (report only):", out)
+        self.assertIn("Rule one: plain words. Rule two: no emojis.", out)
+        self.assertIn("SessionStart hooks: ~", out)
+        self.assertIn("(2 sessions;", out)
+        hooks = json.loads(self.plan.read_text(encoding="utf-8"))["hooks"]
+        self.assertEqual([(h["event"], h["injections"], h["sessions"]) for h in hooks],
+                         [("SessionStart", 2, 2), ("UserPromptSubmit", 1, 1)])
+
 
 if __name__ == "__main__":
     unittest.main()
