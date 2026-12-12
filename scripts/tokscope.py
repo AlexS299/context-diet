@@ -19,6 +19,7 @@ On a subscription you don't pay this, but it is proportional to how fast you hit
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -32,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from context_audit import cfg_dir  # noqa: E402
+from context_audit import cfg_dir, read  # noqa: E402
 from shots import find_browser  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -288,7 +289,8 @@ def analyze(D, B=50_000, C=200_000, B_sub=25_000):
         spend=tot, spend_main=msp, spend_sub=ssp,
         parts={k: v / tot for k, v in parts.items()} if tot else {},
         by_model=dict(sorted(by_model.items(), key=lambda kv: -kv[1])),
-        baseline=med(base_main), baseline_sub=med([base[s] for s in subs if s in base]),
+        baseline=med(base_main), baseline_p90=sorted(base_main)[int(0.9 * (len(base_main) - 1))] if base_main else 0,
+        baseline_sub=med([base[s] for s in subs if s in base]),
         baseline_by_month={m: int(med(v)) for m, v in sorted(month.items())},
         avg_context=sum(c.ctx for c in mcalls) / len(mcalls) if mcalls else 0,
         share_over_200k=sum(call_cost(c) for c in mcalls if c.ctx > 200_000) / mspend,
@@ -300,6 +302,18 @@ def analyze(D, B=50_000, C=200_000, B_sub=25_000):
         delegation=dict(main_model=main_model, spend=ssp, at_main_model=at_main),
         sims=sims, total_saving=1 - best / tot if tot else 0,
     )
+
+
+def safe_window(baseline):
+    """Auto-compact window for a fixed baseline: + 150k (36k post-compact extra, 33k compact buffer, 80k room), up to 50k."""
+    return max(200_000, math.ceil((int(baseline) + 150_000) / 50_000) * 50_000)
+
+
+def fixed_baseline(cfg, days=14):
+    """Fixed baseline per call of the user's heavier main sessions (90th percentile) in the last `days`; None without data.
+    The window must fit the heavy projects, not the median: a light median (short `claude -p` runs) hides a 133k project."""
+    now = time.time()
+    return analyze(load(cfg, now - days * 86400, now + 60))["baseline_p90"] or None
 
 
 # ---------- output ----------
@@ -318,10 +332,15 @@ def bar(frac, width=22):
 
 def advice(r):
     out = []
+    w = r.get("auto_window")
+    if isinstance(w, int) and r["baseline_p90"] and w < safe_window(r["baseline_p90"]):
+        need = safe_window(r["baseline_p90"])
+        out.append(f"Auto-compact window {k(w)} is too small for your heavier sessions ({k(r['baseline_p90'])} baseline): it will "
+                   f"compact over and over. Set it to {k(need)}: python scripts/context_audit.py setup --force --no-statusline --window {need}")
     if r["baseline"] > 60_000:
         out.append(f"Fixed baseline is {k(r['baseline'])} per call. Run: python scripts/context_audit.py plan")
     if r["calls_per_session"]["p90"] > 200 or r["share_over_200k"] > 0.4:
-        out.append("Long sessions dominate. After the diet, run: python scripts/context_audit.py setup (auto-compact at 200k).")
+        out.append("Long sessions dominate. After the diet, run: python scripts/context_audit.py setup (auto-compact sized to your baseline).")
     if r["rebuild_share"] > 0.05:
         out.append(f"Cold cache rebuilds are {r['rebuild_share']:.0%} of spend. Install the statusline; finish or compact before a break.")
     if r["baseline_sub"] > 40_000:
@@ -549,6 +568,7 @@ def main(argv=None):
     if not D["calls"]:
         sys.exit(f"no Claude Code transcripts in the last {a.days} days under {cfg / 'projects'}")
     r = analyze(D, a.baseline, a.cap, a.sub_baseline)
+    r["auto_window"] = json.loads(read(cfg / "settings.json") or "{}").get("autoCompactWindow")
     if a.cmd == "card":
         from card import THEMES, render  # noqa: E402
         return write_card(render(r, a.days), a.out, THEMES["dark"]["bg"])

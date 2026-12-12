@@ -128,6 +128,34 @@ class AuditTest(unittest.TestCase):
         self.run_cmd("restore")  # then the diet
         self.assertEqual(tree_hash(self.cfg), before)
 
+    def fat_baseline(self):
+        """A main session whose first call has 133k of context: the fixed baseline."""
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        u = {"input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 133_000, "output_tokens": 100}
+        line = {"type": "assistant", "timestamp": now, "message": {"id": "big", "model": "claude-opus-5-5", "usage": u}}
+        (self.cfg / "projects" / "q").mkdir()
+        (self.cfg / "projects" / "q" / "big.jsonl").write_text(json.dumps(line, separators=(",", ":")) + "\n", encoding="utf-8")
+
+    def window(self):
+        return json.loads((self.cfg / "settings.json").read_text(encoding="utf-8"))["autoCompactWindow"]
+
+    def test_setup_sizes_window_to_fat_baseline(self):
+        self.fat_baseline()
+        out = self.run_cmd("setup", "--force")
+        self.assertEqual(self.window(), 300000)
+        self.assertIn("your fixed baseline is 133k per call; a 200k window would compact over and over, using 300k", out)
+
+    def test_setup_explicit_window_kept_with_warning(self):
+        self.fat_baseline()
+        out = self.run_cmd("setup", "--force", "--window", "200000")
+        self.assertEqual(self.window(), 200000)
+        self.assertIn("warning: a 200k window is below 300k for your 133k baseline", out)
+
+    def test_setup_without_data_keeps_200k(self):
+        out = self.run_cmd("setup", "--force")
+        self.assertEqual(self.window(), 200000)
+        self.assertNotIn("baseline", out)
+
     def test_restore_keeps_later_manual_edits(self):
         self.run_cmd("plan", "--out", str(self.plan), "--refs", str(self.cfg / "CLAUDE.md"))
         self.run_cmd("apply", str(self.plan))

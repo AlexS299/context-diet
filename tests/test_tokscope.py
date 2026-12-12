@@ -119,6 +119,26 @@ class TokscopeTest(unittest.TestCase):
         finally:
             del os.environ["CLAUDE_CONFIG_DIR"]
 
+    def test_safe_window(self):
+        for base, want in ((50_000, 200_000), (133_000, 300_000), (142_000, 300_000), (160_000, 350_000)):
+            self.assertEqual(ts.safe_window(base), want)
+
+    def test_fixed_baseline_and_no_data(self):
+        self.assertEqual(ts.fixed_baseline(self.cfg), 100_010)  # s1's first call: 10 input + 100k cache write; s2 is resumed
+        with tempfile.TemporaryDirectory() as empty:
+            self.assertIsNone(ts.fixed_baseline(Path(empty)))
+
+    def test_advice_warns_when_auto_window_is_below_baseline(self):
+        (self.cfg / "settings.json").write_text(json.dumps({"autoCompactWindow": 200_000}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.cfg)}), redirect_stdout(io.StringIO()) as buf:
+            ts.main([])
+        self.assertIn("Auto-compact window 200k is too small for your heavier sessions (100k baseline): it will compact over and over. "
+                      "Set it to 300k: python scripts/context_audit.py setup --force --no-statusline --window 300000", buf.getvalue())
+        (self.cfg / "settings.json").write_text(json.dumps({"autoCompactWindow": 300_000}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.cfg)}), redirect_stdout(io.StringIO()) as buf:
+            ts.main([])
+        self.assertNotIn("too small", buf.getvalue())
+
     def card_since(self, lines, since):
         with tempfile.TemporaryDirectory() as d:
             cfg = Path(d)

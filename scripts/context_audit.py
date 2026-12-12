@@ -7,7 +7,7 @@
            plugins; writes a manifest after every step. Nothing is ever deleted.
   restore  moves everything back from a manifest (default: the newest one not yet restored);
            --only NAME... brings back single items and keeps the rest archived
-  setup    recommended settings (auto-compact window 200k + lean statusline), reversible
+  setup    recommended settings (auto-compact window sized to your baseline, 200k min, + lean statusline), reversible
 
 Stdlib only. Respects CLAUDE_CONFIG_DIR. Run apply/restore between sessions, not inside one.
 """
@@ -337,8 +337,18 @@ def cmd_setup(a):
     status = Path(__file__).resolve().parents[1] / "statusline" / "lean_status.py"
     done = []
     if "autoCompactWindow" not in s or a.force:
-        s["autoCompactWindow"] = a.window
-        done.append(f"autoCompactWindow = {a.window}")
+        from tokscope import fixed_baseline, k, safe_window  # lazy: tokscope imports this module at load time
+        base = fixed_baseline(cfg)
+        need = safe_window(base) if base else 200_000
+        if a.window is None:
+            s["autoCompactWindow"] = need
+            if need > 200_000:
+                print(f"your fixed baseline is {k(base)} per call; a 200k window would compact over and over, using {k(need)}")
+        else:
+            s["autoCompactWindow"] = a.window
+            if base and a.window < need:
+                print(f"warning: a {k(a.window)} window is below {k(need)} for your {k(base)} baseline: it will compact over and over")
+        done.append(f"autoCompactWindow = {s['autoCompactWindow']}")
     if not a.no_statusline and (not s.get("statusLine") or a.force):
         s["statusLine"] = {"type": "command",
                            "command": f'"{Path(sys.executable).as_posix()}" -X utf8 "{status.as_posix()}"'}
@@ -454,7 +464,7 @@ def main(argv=None):
     rs.add_argument("manifest", nargs="?")
     rs.add_argument("--only", nargs="+", help="names to bring back, e.g. --only pptx seo-audit")
     st = sub.add_parser("setup")
-    st.add_argument("--window", type=int, default=200_000, help="auto-compact window (min 100000)")
+    st.add_argument("--window", type=int, default=None, help="auto-compact window (default: sized to your fixed baseline, 200k without data)")
     st.add_argument("--no-statusline", action="store_true")
     st.add_argument("--force", action="store_true")
     a = p.parse_args(argv)

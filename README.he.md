@@ -36,7 +36,7 @@ git clone https://github.com/AlexS299/context-diet && cd context-diet
 python scripts/tokscope.py                        # 1. where your tokens go, and what each fix would save
 python scripts/context_audit.py plan              # 2. what loads on every call vs. what you used in 60 days
 python scripts/context_audit.py apply plan.json   # 3. archive the unused (nothing is deleted)
-python scripts/context_audit.py setup             # 4. auto-compact at 200k + the lean statusline
+python scripts/context_audit.py setup             # 4. auto-compact sized to your baseline + the lean statusline
 python scripts/omega.py init ~/code/my-project    # 5. per project: the Omega rules + progress docs
 ```
 
@@ -64,7 +64,7 @@ python scripts/omega.py init ~/code/my-project    # 5. per project: the Omega ru
 |---|---|---|
 | **`tokscope`** | קורא את התמלילים המקומיים: הוצאה לפי סוג ומודל, הקונטקסט הקבוע לכל קריאה, גודל הקונטקסט, אורך סשנים, בניה מחדש של cache קר. אחר כך מריץ מחדש את הקריאות שלך ומראה כמה כל שינוי היה חוסך. `compare` מודד לפני ואחרי, ו-`card` מייצר תמונת PNG לשיתוף: כמה כל שינוי היה חוסך, או עם ‎`--since DATE`‎ את הלפני והאחרי האמיתיים שלך. | אי אפשר לקצץ את מה שלא מודדים. |
 | **`context_audit`** | מציג כל סקיל, agent, command ופלאגין שמתוארים בכל בקשה, עם הגודל וכמה פעמים השתמשת בהם. מעביר לארכיון את מה שלא בשימוש, ו-`restore` מחזיר בדיוק כמו שהיה. מציג גם כמה טקסט כל hook מוסיף לסשנים שלך, ומסמן טקסט שמשולם פעמיים (דיווח בלבד). | הרשימה גדלה בשקט. אצלי היא עלתה מ-39k ל-141k טוקנים לכל קריאה בשבעה חודשים. |
-| **`setup`** | מגדיר `autoCompactWindow` של 200k ומתקין את ה-statusline. לא רץ לפני הדיאטה. | מעל בסיס שמן, החלון גורם ל-compact שוב ושוב ולא חוסך כלום. |
+| **`setup`** | מגדיר `autoCompactWindow` לפי הבסיס הקבוע של הסשנים הכבדים שלך ועוד 150k (לפחות 200k), ומתקין את ה-statusline. לא רץ לפני הדיאטה. `tokscope` מזהיר כשחלון קיים קטן מדי. | מעל בסיס שמן, החלון גורם ל-compact שוב ושוב ולא חוסך כלום. |
 | **statusline** | `Opus 5.5 · 141k/200k ▰▰▰▰▰▰▰▱▱▱ 71% · cache 59m`, עם אזהרה לפני שה-cache מתקרר. אחרי הדיאטה הוא מוסיף ‎`diet −38%/prompt`‎, שנמדד על התמלילים שלך מרגע שיש 50 פרומפטים ו-3 ימים למדוד. | 14% מההוצאה שלי הלכו על בנייה מחדש של cache שפג בזמן הפסקה. |
 | **handoff hook** | לפני compact ובסוף סשן כותב פתק: פרומפטים אחרונים, קבצים שהשתנו, משימות פתוחות. אחרי compact מחזיר להקשר תקציר קצר שלו. בתחילת סשן מציג מתוך `docs/progress.md` של הפרויקט את Next ואת שתי שורות הלוג האחרונות (כ-400 טוקנים). בלי קריאות LLM. | compact מאבד פרטים, וסשן חדש לא צריך להתחיל מאפס. |
 | **`recall.py`** | grep בתמליל של הסשן, כולל מה שהיה לפני ה-compact. קודם אינדקס קצר, ואז ‎`--show L<n>`‎ רק לשורה שצריך. | מחזיר את השורה המדויקת במקום לקרוא קבצים שלמים מחדש. |
