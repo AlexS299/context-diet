@@ -141,6 +141,15 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), status)
         self.assertEqual(self.version(), "0.1.0")
 
+    def test_non_ascii_output_on_a_cp1252_pipe(self):
+        # claude prints ✔; a piped Windows console is cp1252 and used to crash the plugin step
+        (self.repo / "notes.txt").write_text("hello\n", encoding="utf-8")
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.cfg), PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+        r = subprocess.run([sys.executable, str(RELEASE), "fix \u2714 done", "--dry-run", "--repo", str(self.repo)],
+                           capture_output=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        self.assertIn("would commit: fix \u2714 done", r.stdout.decode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

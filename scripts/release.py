@@ -144,6 +144,11 @@ def update_plugin(repo, dry):
 
 
 def main(argv=None):
+    for s in (sys.stdout, sys.stderr):  # claude prints ✔; a piped Windows console is cp1252
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(description="Test, scan, bump, commit, push and update a plugin repo.")
     ap.add_argument("message", help="commit message")
     ap.add_argument("--bump", choices=["patch", "minor", "none"], default="patch")
