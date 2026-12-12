@@ -61,14 +61,14 @@ Python 3.9+, standard library only, no network calls. Windows, macOS and Linux.
 | **`setup`** | Sets `autoCompactWindow` to 200k and installs the statusline. It refuses to run before the diet. | Above a fat baseline, a compact window compacts again and again and saves nothing. |
 | **statusline** | `Opus 5.5 · 141k/200k ▰▰▰▰▰▰▰▱▱▱ 71% · cache 59m` and a warning before the cache goes cold. After the diet it adds `diet −38%/prompt`, measured on your own transcripts once there are 50 prompts and 3 days to measure. | 14% of my spend went on rebuilding a cache that had expired during a break. |
 | **handoff hook** | Before a compaction and at session end it writes a note: recent prompts, files changed, open tasks. After a compaction it puts a short excerpt back. At the start of a session it shows the project's `docs/progress.md` Next and last two log lines (about 400 tokens). No LLM calls. | A compaction drops detail, and a new session shouldn't start from zero. |
-| **`recall.py`** | Greps the session transcript, including the part from before the compaction. | Get the exact line back instead of re-reading whole files. |
+| **`recall.py`** | Greps the session transcript, including the part from before the compaction. A short index first, then `--show L<n>` for the one line you need. | Get the exact line back instead of re-reading whole files. |
 | **`lean` skill** | Seven working habits in under 30 lines: batch repeated actions, search before reading, delegate bulk reading, compact before a break. | The habits that keep the context small. |
 | **`omega` skill, `omega.py init`** | The work method: plan, brief, delegate, check, review, and a wrap-up at session end that updates the docs and proposes skill edits for your approval. `init` adds the rules to a project's `CLAUDE.md` and creates `docs/progress.md`, `decisions.md` and `known-issues.md`. | Bulk work on a model that costs up to 40x less per token, and nothing is accepted until its check passes. |
 | **`worker-read`, `worker-write`, `reviewer`** | Haiku agents with an explicit `tools:` list: one reads and answers in `path:line` facts, one makes a code change and runs its check, one reviews a diff against its brief. | Measured on my machine: an agent without `tools:` starts at 108k tokens, one with it at 17k. |
 | **`repeats.py`** | Finds runs of browser, desktop and game-engine calls and tool sequences that repeat across sessions, with their cost. Shows tool names and command words only, unless you pass `--show`. `--draft N` turns a repeated sequence into a starting script. | Tells you which work to turn into a script. |
 | **script hooks** | One names a saved script when your prompt matches its `SCRIPTS.md` line. The other nudges after four browser, desktop or Roblox calls in a row. | A script turns a 10-call flow into one call, every time after the first. |
 | **`shots.py`** | Screenshots of a page at 375, 1024 and 1440 px in one call. | The kit's first saved script, for the UI check. |
-| **`bench/`** | Three fixed tasks, run before and after, with a pass rate and tokens per task. | Prove it on your own machine instead of trusting mine. |
+| **`bench/`** | Four fixed tasks run as paired, shuffled arms (say, with and without a change), then cost per successful task with a 95% interval. | Prove it on your own machine instead of trusting mine, or a vendor's token count. |
 
 ## The work method: Omega
 
@@ -150,14 +150,13 @@ Full details and limits: [docs/METHOD.md](docs/METHOD.md).
 
 ```bash
 python scripts/tokscope.py compare 2026-12-11 --days 14    # 14 days before vs. after the change
-python bench/run.py run --label before                     # 3 tasks x 5 runs; spends real tokens
-python bench/run.py run --label after                      # after the change
-python bench/run.py compare before after
+python bench/run.py run --arms arms.json --n 5             # e.g. base vs. lean, shuffled; spends real tokens
+python bench/run.py compare base lean                      # cost per successful task, 95% interval, verdict
 python scripts/tokscope.py card --out my-diet.png          # shareable PNG: what each change would save
 python scripts/tokscope.py card --since 2026-12-11 --out after.png   # your real before and after
 ```
 
-`compare` reports spend per prompt, so it doesn't matter how much you worked in each window.
+`tokscope compare` reports spend per prompt, so it doesn't matter how much you worked in each window. `arms.json` names each setup and its extra `claude` flags or environment; see [bench/README.md](bench/README.md).
 
 <p align="center"><img src="assets/card.png" alt="Example share card" width="600"></p>
 
@@ -186,11 +185,27 @@ If that part is 140k, a 200k window compacts every few calls. Shrink the fixed p
 **I'm on a subscription. Does this matter?** Yes. Your limits are counted in the same tokens. The
 dollars are an API-equivalent yardstick.
 
-## Related tools
+## What doesn't save money
 
-[ccusage](https://github.com/ryoppippi/ccusage) reports usage. Tool-output compressors shrink what tools return.
-context-diet works on what those leave alone: the fixed context sent with every call, and the length
-of the sessions that carry it.
+Most token savers shrink what tools return or how the model writes. An independent study,
+[Token Reduction Is Not Cost Reduction](https://arxiv.org/abs/2607.12161), measured three of them against plain
+Claude Code: 2,908 runs, 103 tasks, 3 models, paired arms in fresh copies, the billed cost.
+
+| Tool (version tested) | What it does | Billed cost vs. plain Claude Code (95% CI) |
+|---|---|---|
+| RTK 0.44.1 | Compresses Bash output through a hook | −2.7% (−5.6 to −0.1) |
+| RTK with ML compression | The same, harder: tool output −38.4% | **+6.8%** (+2.8 to +11.3) |
+| Headroom 0.27.0 | A proxy that compresses requests | **+48.4%** (+42.3 to +55.0) |
+
+Why: cache writes (44.3%) and cache reads (35.4%) were most of the bill, and output was 10.4%. Tool-output
+compression can reach only about 5% of it. Compression also changed what the agent did: more searches, tests and
+turns. Tokens removed and money saved were barely related (r = 0.15). Shorter replies hit the same wall: in my
+transcripts the visible reply text was 0.3% of spend. Caveats: one study, one agent, one provider; newer
+versions of these tools may do better.
+
+So context-diet works on the big part: the fixed context sent with every call and the length of the sessions
+that carry it. Before you add any saver, including this one, run it as an arm in `bench/` and judge it by cost
+per successful task, not by tokens removed. [ccusage](https://github.com/ccusage/ccusage) reports usage.
 
 ## License
 

@@ -30,7 +30,9 @@ full answers, tests and checks stay. Cut repetition, not substance.
    (`context-diet:worker-read`) that returns `path:line` facts, not file dumps. Check what it returns.
 6. **Effort:** high by default; xhigh or max for planning and hard bugs.
 7. **After a compaction,** before re-reading files, pull the exact detail from before it:
-   `python "${CLAUDE_SKILL_DIR}/../../scripts/recall.py" "<word or regex>"`.
+   `python "${CLAUDE_SKILL_DIR}/../../scripts/recall.py" "<word or regex>"` prints a short index;
+   add `--show L<n>` for the full text of the one line you need.
    The handoff note (path given after compaction) lists recent prompts, files changed and open tasks.
 8. **Measure, don't guess:** `python "${CLAUDE_SKILL_DIR}/../../scripts/tokscope.py"` shows where
-   the tokens went and what each change would save.
+   the tokens went and what each change would save. Judge any add-on by cost per successful task
+   (`bench/run.py run --arms`), not by tokens removed: most of the bill is cache, not tool output.

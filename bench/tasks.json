@@ -13,5 +13,11 @@
     "id": "explain",
     "prompt": "Which function in calc.py is wrong for even-length input? Answer with the function name only.",
     "check": "python -c \"import sys; sys.exit(0 if 'median' in open('answer.txt', encoding='utf-8').read().lower() else 1)\""
+  },
+  {
+    "id": "find-in-log",
+    "prompt": "app.log has exactly one request that failed with error E42. Answer with its request id only.",
+    "setup": "python \"{bench}/make_log.py\" app.log",
+    "check": "python \"{bench}/make_log.py\" --check answer.txt"
   }
 ]

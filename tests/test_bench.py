@@ -1,5 +1,6 @@
 """bench/run.py with a fake claude (never the real one): a passing run is recorded with the right ite,
-garbage output is recorded as a failed run, compare shows both labels and the change, and the fixture bug is real."""
+garbage output is recorded as a failed run, compare shows both labels and the change, and the fixture bug is real.
+Also: arms (paired, randomized, argv and env per arm), CPS with its bootstrap, setup, find-in-log and make_log."""
 import json, os, shlex, shutil, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -16,7 +17,7 @@ from pathlib import Path
 argv = sys.argv[1:]
 if os.environ.get("FAKE_LOG"):
     with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"argv": argv, "cwd": os.getcwd()}) + "\n")
+        fh.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "probe": os.environ.get("FAKE_PROBE")}) + "\n")
 if os.environ.get("FAKE_MODE") == "garbage":
     print("this is not json")
     sys.exit(0)
@@ -29,8 +30,10 @@ if "Fix the bug" in prompt:
         "    n = len(s)\n    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2\n"), encoding="utf-8")
 if "Which function" in prompt:
     result = "median"
+if "app.log" in prompt:
+    result = [x.split()[1] for x in Path("app.log").read_text(encoding="utf-8").splitlines() if "ERROR E42" in x][0]
 print(json.dumps({"type": "result", "is_error": False, "num_turns": 3, "result": result,
-                  "total_cost_usd": 0.02, "duration_ms": 1234,
+                  "total_cost_usd": float(os.environ.get("FAKE_COST", "0.02")), "duration_ms": 1234,
                   "usage": {"input_tokens": 100, "cache_creation_input_tokens": 200,
                             "cache_read_input_tokens": 5000, "output_tokens": 50}}))
 '''
@@ -40,6 +43,12 @@ BUGGY_LINE = "    return s[len(s) // 2]\n"
 def cmd_line(*parts):
     """BENCH_CLAUDE_CMD string; on Windows each part is double-quoted so spaces survive the parser."""
     return " ".join(f'"{p}"' for p in parts) if os.name == "nt" else shlex.join(parts)
+
+
+def row(task, run, cost, ok=True):
+    """A synthetic result record: ite 1100 (input 100, cache_write 200, cache_read 5000, output 50)."""
+    return dict(task=task, run=run, ok=ok, cost_usd=cost, turns=3, duration_ms=1,
+                input=100, cache_write=200, cache_read=5000, output=50, ite=1100.0)
 
 
 class BenchTest(unittest.TestCase):
@@ -65,9 +74,21 @@ class BenchTest(unittest.TestCase):
     def records(self, label):
         return [json.loads(x) for x in (self.results / f"{label}.jsonl").read_text(encoding="utf-8").splitlines()]
 
-    def test_tasks_file_has_three_tasks(self):
+    def calls(self):
+        return [json.loads(x) for x in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def write_results(self, label, rows):
+        self.results.mkdir(parents=True, exist_ok=True)
+        (self.results / f"{label}.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    def write_arms(self, arms):
+        path = self.tmp / "arms.json"
+        path.write_text(json.dumps(arms), encoding="utf-8")
+        return str(path)
+
+    def test_tasks_file_has_four_tasks(self):
         tasks = json.loads((bench.BENCH / "tasks.json").read_text(encoding="utf-8"))
-        self.assertEqual([t["id"] for t in tasks], ["fix-bug", "add-feature", "explain"])
+        self.assertEqual([t["id"] for t in tasks], ["fix-bug", "add-feature", "explain", "find-in-log"])
         for t in tasks:
             self.assertTrue(t["prompt"] and t["check"])
 
@@ -122,6 +143,117 @@ class BenchTest(unittest.TestCase):
         p = subprocess.run([sys.executable, "-m", "unittest", "test_calc"], cwd=copy, capture_output=True, text=True)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("test_median_even", p.stderr)
+
+    def test_arms_paired_argv_and_env_null(self):
+        arms = self.write_arms({"base": {"args": [], "env": {}},
+                                "lean": {"args": ["--settings", "lean.json"], "env": {"FAKE_PROBE": None}}})
+        with mock.patch.dict(os.environ, {"FAKE_PROBE": "parent"}):
+            out = self.run_bench("run", "--arms", arms, "--tasks", "fix-bug,explain", "--n", "2", "--seed", "1")
+            self.assertEqual(os.environ["FAKE_PROBE"], "parent")  # os.environ itself is not changed
+        self.assertIn("lean", out)
+        base, lean = self.records("base"), self.records("lean")
+        for recs, name in ((base, "base"), (lean, "lean")):
+            self.assertEqual(len(recs), 4)
+            self.assertEqual({r["arm"] for r in recs}, {name})
+            self.assertTrue(all(r["order"] in (0, 1) for r in recs))
+        slot = {(r["task"], r["run"]): r["order"] for r in base}
+        for r in lean:  # each slot runs both arms: one first, one second
+            self.assertEqual(r["order"] + slot[(r["task"], r["run"])], 1)
+        calls = self.calls()
+        self.assertEqual(len(calls), 8)
+        lean_calls = [c for c in calls if "--settings" in c["argv"]]
+        base_calls = [c for c in calls if "--settings" not in c["argv"]]
+        self.assertEqual(len(lean_calls), 4)
+        self.assertEqual(len(base_calls), 4)
+        self.assertEqual([c["argv"][-2:] for c in lean_calls], [["--settings", "lean.json"]] * 4)  # appended
+        self.assertTrue(all(c["probe"] is None for c in lean_calls))  # env null removed the parent's variable
+        self.assertTrue(all(c["probe"] == "parent" for c in base_calls))
+
+    def test_arm_env_string_sets_variable(self):
+        arms = self.write_arms({"base": {"args": [], "env": {}}, "set": {"args": [], "env": {"FAKE_PROBE": "from-arm"}}})
+        with mock.patch.dict(os.environ):
+            os.environ.pop("FAKE_PROBE", None)
+            self.run_bench("run", "--arms", arms, "--tasks", "explain", "--n", "1")
+        self.assertCountEqual([c["probe"] for c in self.calls()], [None, "from-arm"])
+
+    def arm_orders(self, seed, n, folder):
+        arms = self.write_arms({"base": {"args": [], "env": {}}, "lean": {"args": [], "env": {}}})
+        with mock.patch.object(bench, "RESULTS", folder):
+            self.run_bench("run", "--arms", arms, "--tasks", "explain", "--n", str(n), "--seed", str(seed))
+            return {(name, r["run"]): r["order"] for name in ("base", "lean")
+                    for r in self.records_in(folder, name)}
+
+    def records_in(self, folder, name):
+        return [json.loads(x) for x in (folder / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_same_seed_same_orders_and_both_orders_occur(self):
+        first = self.arm_orders(5, 2, self.tmp / "s1")
+        self.assertEqual(first, self.arm_orders(5, 2, self.tmp / "s2"))
+        many = self.arm_orders(5, 12, self.tmp / "s3")
+        self.assertEqual({o for (name, _), o in many.items() if name == "base"}, {0, 1})
+
+    def test_compare_cps_b_half_cost_is_cheaper(self):
+        A = [row(f"t{t}", r, 0.10) for t in range(6) for r in range(1, 6)]
+        B = [row(f"t{t}", r, 0.05) for t in range(6) for r in range(1, 6)]
+        self.write_results("A", A)
+        self.write_results("B", B)
+        out = self.run_bench("compare", "A", "B", "--boot", "2000")
+        self.assertIn("B is cheaper per successful task", out)
+        self.assertIn("$0.1000", out)
+        self.assertIn("$0.0500", out)
+        self.assertIn("5000 (45%)", out)  # cache reads: 500 of ite 1100
+        c = bench.cps_change(A, B, 2000, 0)
+        self.assertEqual(c["shared"], 6)
+        self.assertAlmostEqual(c["point"], -0.5)
+        self.assertLess(c["interval"][1], 0)
+
+    def test_compare_cps_equal_cost_no_difference(self):
+        rows = [row(f"t{t}", r, 0.05 + 0.01 * ((t + r) % 3)) for t in range(6) for r in range(1, 6)]
+        self.write_results("A", rows)
+        self.write_results("B", rows)
+        out = self.run_bench("compare", "A", "B", "--boot", "2000")
+        self.assertIn("no proven difference (the interval crosses 0)", out)
+        lo, hi = bench.cps_change(rows, rows, 2000, 0)["interval"]
+        self.assertLess(lo, 0)
+        self.assertGreater(hi, 0)
+
+    def test_compare_few_shared_tasks_warns(self):
+        A = [row(f"t{t}", r, 0.10) for t in range(6) for r in range(1, 6)]
+        B = [row(f"t{t}", r, 0.10) for t in range(2) for r in range(1, 6)]
+        self.write_results("A", A)
+        self.write_results("B", B)
+        out = self.run_bench("compare", "A", "B", "--boot", "500")
+        self.assertIn("only 2 shared tasks: the interval is rough; add tasks before deciding", out)
+
+    def test_find_in_log_setup_and_check(self):
+        out = self.run_bench("run", "--label", "t-find", "--tasks", "find-in-log", "--n", "1")
+        self.assertIn("PASS", out)  # setup wrote app.log, {bench} resolved, the check read answer.txt
+
+    def test_failed_setup_skips_claude(self):
+        bad = self.tmp / "bad-tasks.json"
+        bad.write_text(json.dumps([{"id": "bad-setup", "prompt": "x", "check": "python -c pass",
+                                    "setup": f'"{sys.executable}" -c "import sys; sys.exit(3)"'}]), encoding="utf-8")
+        with mock.patch.object(bench, "TASKS_FILE", bad):
+            out = self.run_bench("run", "--label", "t-setup", "--n", "1")
+        self.assertIn("setup failed", out)
+        (rec,) = self.records("t-setup")
+        self.assertFalse(rec["ok"])
+        self.assertIsNone(rec["ite"])
+        self.assertFalse(self.log.exists())  # the fake (claude) never ran
+
+    def test_make_log_and_check(self):
+        log, ans = self.tmp / "app.log", self.tmp / "answer.txt"
+        make = [sys.executable, str(bench.BENCH / "make_log.py")]
+        subprocess.run([*make, str(log)], check=True)
+        lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertGreaterEqual(len(lines), 2000)
+        e42 = [x for x in lines if "ERROR E42" in x]
+        self.assertEqual(len(e42), 1)
+        self.assertGreaterEqual(sum("ERROR E41" in x for x in lines), 5)
+        ans.write_text(e42[0].split()[1] + "\n", encoding="utf-8")
+        self.assertEqual(subprocess.run([*make, "--check", str(ans)]).returncode, 0)
+        ans.write_text("req-000000\n", encoding="utf-8")
+        self.assertEqual(subprocess.run([*make, "--check", str(ans)]).returncode, 1)
 
 
 if __name__ == "__main__":
